@@ -152,6 +152,24 @@ def _roll_to_session(day, direction):
         return day
 
 
+def drop_non_session_rows(data):
+    """Return *data* without rows dated outside NYSE sessions.
+
+    FMP occasionally returns a stray bar (e.g. Sunday 2026-12-06) for a few tickers. In a
+    combined price frame that row is NaN for every other ticker, which makes them all
+    MA-ineligible for a full rolling window. Without a usable calendar only weekends are dropped.
+    """
+    if data.empty:
+        return data
+    days = pd.DatetimeIndex(data.index).normalize()
+    try:
+        is_session = days.isin(_session_calendar().sessions)
+    except Exception as e:
+        warnings.warn(f'NYSE calendar unavailable ({type(e).__name__}); dropping weekend rows only.', stacklevel=2)
+        is_session = days.dayofweek < 5
+    return data.loc[is_session]
+
+
 def _cache_range(index):
     return f'{index.min().date()} to {index.max().date()}'
 
