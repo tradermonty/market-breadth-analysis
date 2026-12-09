@@ -448,6 +448,64 @@ class TestLatestSessionMissing(unittest.TestCase):
             mb.main()
 
 
+class TestNonSessionRows(unittest.TestCase):
+    """A stray vendor row (e.g. a Sunday bar for a few tickers) must not void the rolling MAs."""
+
+    def _run_main(self, stock, sp500):
+        captured = {}
+
+        def fake_plot(above_ma_200, *args, above_ma_50=None, **kwargs):
+            captured['above_200'] = above_ma_200
+            captured['above_50'] = above_ma_50
+            captured['chart'] = {'breadth_index_200': above_ma_200.mean(axis=1)}
+            return None, captured['chart']
+
+        argv = ['market_breadth.py', '--use_saved_data', '--no_export_csv', '--include_50ma']
+        argv += ['--start_date', sp500.index.min().strftime('%Y-%m-%d')]
+        argv += ['--end_date', sp500.index.max().strftime('%Y-%m-%d')]
+        with (
+            mock.patch.object(mb, 'get_sp500_tickers_from_fmp', return_value=list(stock.columns)),
+            mock.patch.object(mb, 'get_sp500_price_data', return_value=sp500),
+            mock.patch.object(mb, 'get_multiple_stock_data', return_value=stock),
+            mock.patch.object(mb, 'plot_breadth_and_sp500_with_peaks', side_effect=fake_plot),
+            mock.patch('sys.argv', argv),
+        ):
+            mb.main()
+        return captured
+
+    def _clean_and_stray(self):
+        dates = _make_dates(260)
+        clean = pd.DataFrame({t: np.linspace(100, 300, 260) for t in 'ABCD'}, index=dates)
+        sunday = dates[-1] - pd.offsets.Week(weekday=6)
+        stray = pd.concat([clean, pd.DataFrame({'A': [1.0]}, index=[sunday])]).sort_index()
+        sp500 = pd.Series(np.linspace(4000, 5000, 260), index=dates)
+        return clean, stray, sp500, sunday
+
+    def test_21_stray_sunday_row_does_not_change_breadth(self):
+        clean, stray, sp500, sunday = self._clean_and_stray()
+        expected = self._run_main(clean, sp500)
+        actual = self._run_main(stray, sp500)
+        self.assertNotIn(sunday, actual['above_200'].index)
+        for key in ('above_200', 'above_50'):
+            pd.testing.assert_frame_equal(actual[key], expected[key], check_freq=False)
+        for key in ('coverage_200', 'coverage_50'):
+            self.assertEqual(actual['chart'][key]['coverage'].iloc[-1], 1.0)
+
+    def test_22_descending_index_prices_keep_stock_rows_ascending(self):
+        # Fresh FMP index prices arrive newest-first; filtering must not reorder the MA input.
+        clean, stray, sp500, _ = self._clean_and_stray()
+        expected = self._run_main(clean, sp500)
+        actual = self._run_main(stray, sp500[::-1])
+        pd.testing.assert_frame_equal(actual['above_200'].sort_index(), expected['above_200'], check_freq=False)
+
+    def test_23_missing_price_on_real_session_still_blocks(self):
+        # Filtering removes extra dates only; a real session with absent prices stays blocking.
+        clean, _, sp500, _ = self._clean_and_stray()
+        clean.loc[clean.index[-5], ['B', 'C', 'D']] = np.nan
+        with self.assertRaises(mb.CoverageThresholdError):
+            self._run_main(clean, sp500)
+
+
 class TestExportCoverageColumns(unittest.TestCase):
     def test_10_preserves_existing_column_order(self):
         dates = _make_dates(210)
