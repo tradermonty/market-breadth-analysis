@@ -959,7 +959,7 @@ class MarketBreadthTrader:
             # analyze_market() has already logged the traceback
             self._clear_signals()
             logger.critical(
-                f'ALERT: Market analysis failed with open position ({self.current_position} shares). '
+                'ALERT: Market analysis failed; check for an open position. '
                 'Signal-based trading is disabled today; only the stop loss applies.'
             )
 
