@@ -20,8 +20,13 @@ from tqdm import tqdm
 # Add parent directory to path to import market_breadth
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from market_breadth import (
+    DEFAULT_MIN_COVERAGE,
+    CoverageThresholdError,
     calculate_above_ma,
     calculate_trend_with_hysteresis,
+    compute_breadth_coverage,
+    drop_non_session_rows,
+    enforce_coverage_threshold,
     get_multiple_stock_data,
     get_sp500_tickers_from_fmp,
 )
@@ -904,7 +909,7 @@ class MarketBreadthTrader:
                 try:
                     # Analyze market data
                     logger.info('Analyzing market data...')
-                    self.analyze_market()
+                    self._analyze_market_or_disable_signals()
 
                     # Check signals and execute trades
                     logger.info('Checking signals and executing trades...')
@@ -943,6 +948,20 @@ class MarketBreadthTrader:
                     time.sleep(1)
 
         logger.info('Trading session ended.')
+
+    def _analyze_market_or_disable_signals(self):
+        """Analyze the market; on failure discard signals so the caller still applies the stop loss."""
+        try:
+            self.analyze_market()
+        except ExecutionBlocked:
+            raise
+        except Exception:
+            # analyze_market() has already logged the traceback
+            self._clear_signals()
+            logger.critical(
+                f'ALERT: Market analysis failed with open position ({self.current_position} shares). '
+                'Signal-based trading is disabled today; only the stop loss applies.'
+            )
 
     def analyze_market(self):
         """Analyze market data"""
@@ -987,6 +1006,11 @@ class MarketBreadthTrader:
             all_data = all_data.sort_index()
             # Remove duplicated indices
             all_data = all_data[~all_data.index.duplicated(keep='first')]
+            # Remove stray vendor rows that would make most tickers MA-ineligible
+            row_count = len(all_data)
+            all_data = drop_non_session_rows(all_data)
+            if len(all_data) < row_count:
+                logger.warning(f'Dropped {row_count - len(all_data)} price row(s) dated outside market sessions')
             logger.info(f'Combined data: {len(all_data.columns)} tickers, {len(all_data)} days')
 
             # Calculate Market Breadth Index
@@ -1029,7 +1053,15 @@ class MarketBreadthTrader:
                     self.price_data = pd.DataFrame(self.price_data, columns=['adjusted_close'])
                     logger.info(f'Got price data for {self.symbol}: {len(self.price_data)} days')
 
-            # Detect signals
+            # Detect signals only when today's breadth covers enough of the S&P 500. Otherwise leave
+            # no signals, so check_signals_and_trade() still applies the stop loss but nothing else.
+            try:
+                self._require_breadth_coverage(sp500_tickers, pd.Timestamp(today.strftime('%Y-%m-%d')))
+            except CoverageThresholdError as e:
+                self._clear_signals()
+                logger.critical(f'ALERT: {e}. Signal-based trading is disabled today; only the stop loss applies.')
+                return
+
             logger.info('Detecting signals...')
             self._detect_signals()
             logger.info('Signal detection completed')
@@ -1039,6 +1071,23 @@ class MarketBreadthTrader:
         except Exception:
             logger.error(f'Error during market data analysis:\n{redact(traceback.format_exc())}')
             raise
+
+    def _require_breadth_coverage(self, tickers, trade_date):
+        """Raise CoverageThresholdError unless breadth on trade_date covers enough of the index."""
+        universe = list(dict.fromkeys(tickers))
+        # reindex: a ticker or a trade date with no data at all must count as missing
+        frame = self.above_ma.reindex(index=[trade_date], columns=universe)
+        coverage = compute_breadth_coverage(frame)
+        enforce_coverage_threshold(coverage, DEFAULT_MIN_COVERAGE, 'S&P 500 breadth', trade_date)
+
+    def _clear_signals(self):
+        """Discard all signals so that no signal-based order can be placed."""
+        self.short_ma_bottoms = []
+        self.long_ma_bottoms = []
+        self.peaks = []
+        self._tv_peak_signals = {}
+        self._tv_long_trough_signals = {}
+        self._tv_short_trough_signals = {}
 
     def _get_latest_prices_from_alpaca(self, tickers):
         """Get latest stock prices using Alpaca API"""
