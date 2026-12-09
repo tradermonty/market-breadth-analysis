@@ -1649,6 +1649,17 @@ def main():
             if stock_data.empty:
                 raise ValueError('Failed to retrieve stock data')
 
+            # Drop rows that are not index sessions BEFORE the rolling MAs. FMP occasionally returns
+            # a stray non-session bar (e.g. Sunday 2026-12-06) for a few tickers; the resulting
+            # mostly-NaN row would make every other ticker MA-ineligible for a full window.
+            is_session = stock_data.index.isin(sp500_data.index)
+            if not is_session.any():
+                raise ValueError('No common dates found between breadth data and S&P500 data')
+            if not is_session.all():
+                dropped = [day.date().isoformat() for day in stock_data.index[~is_session]]
+                print(f'Warning: dropped {len(dropped)} stock row(s) absent from the index sessions: {dropped[-10:]}')
+                stock_data = stock_data.loc[is_session]
+
             # Calculate 200-day moving average
             above_ma_200 = calculate_above_ma(stock_data, window=200)
 
