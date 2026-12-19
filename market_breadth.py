@@ -260,10 +260,10 @@ def load_breadth_series_from_csv(csv_path, value_col='close'):
     else:
         date_col = df.columns[0]
     df[date_col] = pd.to_datetime(df[date_col], utc=True).dt.tz_localize(None).dt.normalize()
-    df.set_index(date_col, inplace=True)
+    df = df.set_index(date_col)
 
     # Resolve value column with sensible fallbacks.
-    value_candidates = [value_col, 'close', 'breadth', 'value', 's5th']
+    value_candidates = [value_col, 'close', 'Breadth_Index_Raw', 'breadth', 'value', 's5th']
     series = None
     for candidate in value_candidates:
         resolved = column_lookup.get(candidate.lower())
@@ -520,7 +520,10 @@ def calculate_above_ma(stock_data, window=200):
     print(f'Sample column names: {list(stock_data.columns[:5])}')
     print(f'Date range: {stock_data.index.min()} to {stock_data.index.max()}')
 
-    # Calculate moving average
+    # A newest-first cache would otherwise use future observations for earlier rows.
+    if not stock_data.index.is_unique:
+        raise ValueError('Expected one stock price row per session')
+    stock_data = stock_data.sort_index()
     ma_data = stock_data.rolling(window=window).mean()
 
     # A stock is eligible when its price and rolling MA are both observed.
@@ -673,7 +676,7 @@ def _extract_chart_data_generic(
     above_ma, sp500_data, short_ma_period, start_date, end_date, ma_span, peak_distance, peak_prominence, threshold
 ):
     """Generic breadth chart data extraction for any MA period (MJ-009: DRY refactor)."""
-    common_dates = above_ma.index.intersection(sp500_data.index)
+    common_dates = above_ma.index.intersection(sp500_data.index).sort_values()
     if len(common_dates) == 0:
         raise ValueError('No common dates found between breadth data and S&P500 data')
 
@@ -1453,7 +1456,7 @@ def export_chart_data_to_csv(chart_data, short_ma_period, filename=None):
             'Is_Trough_50',
         ]
 
-    # Append coverage columns at the very END, after ALL existing columns (including any
+    # Keep the coverage columns after the original series and markers (including any
     # 50-day columns), so the pre-existing column order and position are preserved and the
     # new columns are purely additive (backward compatibility).
     coverage_200 = chart_data.get('coverage_200')
@@ -1482,7 +1485,18 @@ def export_chart_data_to_csv(chart_data, short_ma_period, filename=None):
             'Coverage_50',
         ]
 
+    # Import here because backtest.__init__ also imports the market data functions.
+    from backtest.pivot_detection import confirmed_pivots
+
+    # Append after coverage so every previously published field keeps its position.
+    # The older Is_* markers remain retrospective. A confirmation is not a fill.
+    peaks, long_lows, short_lows = confirmed_pivots(
+        chart_data['breadth_index_200'], chart_data['breadth_ma_200'], chart_data['breadth_ma_short']
+    )
     df = df[column_order]
+    df['TV_Peak_Confirmed'] = df.index.isin(list(peaks))
+    df['TV_Long_Trough_Confirmed'] = df.index.isin(list(long_lows))
+    df['TV_Short_Trough_Confirmed'] = df.index.isin(list(short_lows))
 
     # Save to CSV (date-stamped)
     df.to_csv(csv_path, index=False)

@@ -507,6 +507,8 @@ class TestNonSessionRows(unittest.TestCase):
 
 
 class TestExportCoverageColumns(unittest.TestCase):
+    confirmations = ('TV_Peak_Confirmed', 'TV_Long_Trough_Confirmed', 'TV_Short_Trough_Confirmed')
+
     def test_10_preserves_existing_column_order(self):
         dates = _make_dates(210)
         above_ma = pd.DataFrame(
@@ -542,11 +544,12 @@ class TestExportCoverageColumns(unittest.TestCase):
         ]
         # Base columns appear first in order; coverage columns appended after.
         self.assertEqual(header[: len(base_cols)], base_cols)
-        self.assertEqual(header[-4:], ['Eligible_Count_200', 'Missing_Count_200', 'Above_Count_200', 'Coverage_200'])
+        coverage = ['Eligible_Count_200', 'Missing_Count_200', 'Above_Count_200', 'Coverage_200']
+        self.assertEqual(header, base_cols + coverage + list(self.confirmations))
 
     def test_13_50day_coverage_appended_after_all_existing_columns(self):
         # P2 regression: with 50-day columns present, the new coverage columns must be appended
-        # at the very END (after the base AND the 50-day columns), not inserted mid-stream.
+        # after the base AND the 50-day columns, not inserted mid-stream.
         dates = _make_dates(210)
         stock = pd.DataFrame(
             {'A': np.linspace(100, 300, 210), 'B': np.linspace(90, 280, 210)},
@@ -611,9 +614,9 @@ class TestExportCoverageColumns(unittest.TestCase):
             'Above_Count_50',
             'Coverage_50',
         ]
-        # Existing base + 50-day columns keep their order; coverage columns appended at the end.
+        # Existing base + 50-day columns keep their order; coverage keeps its original offsets.
         self.assertEqual(header[: len(base_cols) + len(existing_50)], base_cols + existing_50)
-        self.assertEqual(header[-len(tail_coverage) :], tail_coverage)
+        self.assertEqual(header, base_cols + existing_50 + tail_coverage + list(self.confirmations))
 
 
 if __name__ == '__main__':

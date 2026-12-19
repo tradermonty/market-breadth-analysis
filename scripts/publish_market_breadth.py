@@ -119,6 +119,9 @@ def _validate_outputs(path, *, started, now, min_coverage=0.9, short_ma=8, grace
         'Bearish_Signal_50',
         'Is_Peak_50',
         'Is_Trough_50',
+        'TV_Peak_Confirmed',
+        'TV_Long_Trough_Confirmed',
+        'TV_Short_Trough_Confirmed',
     ]
     first_eligible = {
         period: next((i for i, r in enumerate(rows) if _number(r[f'Eligible_Count_{period}']) > 0), len(rows))
@@ -251,6 +254,10 @@ def _column_docs(short_ma):
         ' 0 only before the first qualifying move.',
         'Bearish_Signal_50': 'Same rule as Bearish_Signal, applied to the 50-day breadth series.',
         'Is_Peak_50': 'True on a peak of Breadth_50_Index_50MA (distance 30, prominence 0.02).',
+        'TV_Peak_Confirmed': 'Long EMA high >= 0.70 confirmed today (20 bars each side, range >= 0.005).',
+        'TV_Long_Trough_Confirmed': 'Long EMA low < 0.40 confirmed today (20 bars each side, range >= 0.005).',
+        'TV_Short_Trough_Confirmed': f'{s}-bar EMA low confirmed today (10 bars each side, range >= 0.03,'
+        ' trailing 20-bar raw minimum <= 0.20 through today).',
         'Is_Trough_50': 'True on a trough of Breadth_50_Index_50MA (same parameters as Is_Peak_50).',
     }
     for period in (200, 50):
@@ -281,8 +288,11 @@ def render_llms_txt(columns, *, short_ma, latest):
         '- Check [CSV use and retention](https://github.com/tradermonty/market-breadth-analysis/blob/main/docs/csv_usage.md)',
         '  before automating retrieval, archiving observations or using the data with AI tools.',
         '- Breadth values are fractions from 0 to 1 (0.62 means 62%).',
-        '- Is_Peak / Is_Trough markers are found with hindsight and can appear or move as new data',
-        '  arrives; do not treat the latest rows as confirmed turning points.',
+        '- All Is_Peak* and Is_Trough* fields and related summary statistics are retrospective.',
+        '  Future bars can change them. Never treat their dates as trading signals.',
+        '- TV_*_Confirmed flags use the published EMAs of 200-day breadth on the confirmation date.',
+        '  They are observable only after the bar closes and the data arrive. They are not fills.',
+        '  See [timing](https://github.com/tradermonty/market-breadth-analysis/blob/main/docs/signal_timing.md).',
         '- The universe is the current S&P 500 membership applied to all history (survivorship bias).',
         '- The ~10-year window rolls and is fully recomputed on every build; early rows and EMA values',
         '  change between builds, so do not diff old copies row by row.',
