@@ -234,7 +234,7 @@ def _column_docs(short_ma):
     s = short_ma
     docs = {
         'Date': 'NYSE session date, YYYY-MM-DD, ascending and unique.',
-        'S&P500_Price': 'SPY ETF daily adjusted close in USD (FMP adjClose); a proxy for the S&P 500, not the index level.',
+        'S&P500_Price': 'SPY ETF close in USD (adjusted close preferred, close fallback), a proxy for the S&P 500.',
         'Breadth_Index_Raw': 'Above_Count_200 / Eligible_Count_200: share of constituents above their own 200-day MA (0-1).',
         'Breadth_Index_200MA': '200-day EMA of Breadth_Index_Raw (0-1).',
         f'Breadth_Index_{s}MA': f'{s}-day EMA of Breadth_Index_Raw (0-1).',
@@ -276,6 +276,10 @@ def render_llms_txt(columns, *, short_ma, latest):
         f'Latest market date in this build: {latest}',
         '',
         'Notes:',
+        '- SPY and constituent prices prefer adjClose, then adjusted_close, then close by column.',
+        '  Split and dividend adjustment is not guaranteed. Previously published dates can change.',
+        '- Check [CSV use and retention](https://github.com/tradermonty/market-breadth-analysis/blob/main/docs/csv_usage.md)',
+        '  before automating retrieval, archiving observations or using the data with AI tools.',
         '- Breadth values are fractions from 0 to 1 (0.62 means 62%).',
         '- Is_Peak / Is_Trough markers are found with hindsight and can appear or move as new data',
         '  arrives; do not treat the latest rows as confirmed turning points.',
