@@ -37,6 +37,31 @@ def resolve_end(directory, end=None):
     return ORIGINAL_END
 
 
+def reconstruct_membership(current, changes, end, calendar, symbols, *, strict=False):
+    """Undo changes strictly after each session. Effective dates include additions and exclude removals."""
+    groups = collections.defaultdict(list)
+    for item in changes:
+        if item.get('date') and '1990-01-01' <= item['date'] <= end:
+            groups[pd.Timestamp(item['date'])].append(item)
+    dates = sorted(groups, reverse=True)
+    cursor = 0
+    state = set(current)
+    membership = np.zeros((len(calendar), len(symbols)), dtype=bool)
+    for i in range(len(calendar) - 1, -1, -1):
+        day = calendar[i]
+        while cursor < len(dates) and dates[cursor] > day:
+            records = groups[dates[cursor]]
+            additions = {str(x.get('symbol') or '').strip() for x in records} - {''}
+            removals = {str(x.get('removedTicker') or '').strip() for x in records} - {''}
+            if strict and (additions - state or removals & state or additions & removals):
+                raise ValueError(f'inconsistent membership change on {dates[cursor].date()}')
+            state.difference_update(additions)
+            state.update(removals)
+            cursor += 1
+        membership[i] = [symbol in state for symbol in symbols]
+    return pd.DataFrame(membership, index=calendar, columns=symbols)
+
+
 def prepare(directory, end=None):
     end = resolve_end(directory, end)
     manifest = json.loads((directory / 'acquisition_manifest.json').read_text())
@@ -61,26 +86,8 @@ def prepare(directory, end=None):
     moving = prices.rolling(200, min_periods=200).mean()
     eligible = prices.notna() & moving.notna()
     above = (prices > moving) & eligible
-    groups = collections.defaultdict(list)
-    for item in changes:
-        if item.get('date') and '1990-01-01' <= item['date'] <= end:
-            groups[pd.Timestamp(item['date'])].append(item)
-    dates = sorted(groups, reverse=True)
-    cursor = 0
-    state = set(current)
     symbols = list(prices.columns)
-    membership = np.zeros(prices.shape, dtype=bool)
-    for i in range(len(calendar) - 1, -1, -1):
-        day = calendar[i]
-        while cursor < len(dates) and dates[cursor] > day:
-            records = groups[dates[cursor]]
-            additions = {str(x.get('symbol') or '').strip() for x in records} - {''}
-            removals = {str(x.get('removedTicker') or '').strip() for x in records} - {''}
-            state.difference_update(additions)
-            state.update(removals)
-            cursor += 1
-        membership[i] = [symbol in state for symbol in symbols]
-    member = pd.DataFrame(membership, index=calendar, columns=prices.columns)
+    member = reconstruct_membership(current, changes, end, calendar, symbols)
     fixed = pd.DataFrame(
         np.broadcast_to([symbol in current for symbol in symbols], prices.shape), index=calendar, columns=prices.columns
     )
