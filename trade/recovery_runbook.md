@@ -1,118 +1,55 @@
-# Recovery Runbook — Order-State Reconciliation (Issue #6)
+# Order-state recovery
 
-This runbook documents recovery procedures for the duplicate-order protection
-introduced by issue #6. The trader persists every order intent to
-`trade/order_state_{SYMBOL}.json` BEFORE submitting it to the broker, sends a
-deterministic `client_order_id`, and reconciles pending records against the
-broker at every startup.
+Use this procedure after an ambiguous submission, timeout, unexpected position, corrupt file or interrupted run. See [trader modes](design_market_breadth_trade.md) for the account and timing rules. **Pause the scheduler and check the broker first.** The trader has no continuous stop monitor.
 
-## State files
+## 1. Preserve evidence and check the account
 
-| File | Purpose |
+1. Confirm the exact endpoint, account, symbol and original working directory. Paper, live and `--testmode` share filenames. Keep them isolated.
+2. Check for a running trader before touching any files. Preserve a private copy of all state files and logs together. Record the broker's open orders, recent terminal orders, fills and current position for the symbol. Match each order by `client_order_id`, side and quantity.
+3. If an active order exists, evaluate its status at the broker before using the reconciliation command. A missing response does not establish that the order failed. Do not resubmit it manually to retry a timeout.
+
+| Repository-relative path | Evidence |
 |---|---|
-| `trade/order_state_{SYMBOL}.json` | Order records (intent → accepted → resolved), single source of truth for reconciliation |
-| `trade/entry_prices_{SYMBOL}.json` | Entry lots + `applied_credit` (fill idempotence marker keyed by client_order_id) |
-| `trade/acted_signals_{SYMBOL}.json` | Signals already acted on (duplicate-signal guard) |
-| `trade/.lock_{SYMBOL}` | Execution lock (pid + acquired_at) |
+| `trade/order_state_{SYMBOL}.json` | Intents written before submission, client IDs, status, retry count and fill watermark |
+| `trade/entry_prices_{SYMBOL}.json` | FIFO `lots` and cumulative `applied_credit` keyed by client ID |
+| `trade/acted_signals_{SYMBOL}.json` | List of processed signal type/date pairs for the duplicate-signal guard |
+| `trade/.lock_{SYMBOL}` | Process ID and lock acquisition time |
+| `trade/market_breadth_trade.log` | Rotating execution log |
 
-## When trading is BLOCKED (exit code 1, no submissions)
+## 2. Reconcile after restoring connectivity and trustworthy state
 
-The trader blocks (raises `ExecutionBlocked` → exits nonzero) on any of:
+Use the [trading environment](../docs/dependencies.md) from the original repository root with the correct account credentials. Substitute the actual symbol. This is an **online, state-changing** command. It never submits a new order, but it can attempt to **cancel** an adopted order after the default 60-second fill wait. For read-only inspection use the broker dashboard.
 
-- Corrupt `order_state_{SYMBOL}.json` (invalid JSON/schema) — `StateCorruptionError`.
-- Corrupt `acted_signals_{SYMBOL}.json` — duplicate-signal guard cannot be trusted.
-- Failed broker lookup during reconciliation (network/auth/5xx).
-- Order-intent persistence failure before submission (disk full/permissions).
-- `client_order_id` overflow (symbol/id too long).
-
-## Recovery procedures
-
-### 0. What reconciliation no longer does (post-review hardening)
-
-- A partial sell never clears shares still held at the broker: repairs are pure
-  FIFO lot bookkeeping, the broker position is read before/after repairs as a
-  check only. If a repair would sell beyond the lots on disk (ledger drift), the
-  trader BLOCKS instead of clearing (manual verification required).
-- Broker orders in any nonfinal status (including `pending_cancel`,
-  `pending_replace`, `held`, `suspended` and unknown statuses) stay ACTIVE:
-  reconciliation waits for a definitive broker outcome or blocks. Only
-  `filled/canceled/expired/rejected` are considered final.
-- A corrupt `entry_prices_{SYMBOL}.json` (the `applied_credit` ledger) BLOCKS
-  trading, preserves the original file in place, and writes a quarantine copy
-  (`*.corrupt-<epoch>`) for evidence. Do not hand-edit the original.
-
-### 1. Reconciliation-only check (always try first)
-
-```bash
+```sh
 python trade/run_market_breadth_trade.py --symbol SSO --reconcile_only
 ```
 
--Checks pending order records against the broker; **never submits new orders**.
-- Prints a machine-readable JSON summary to stdout (`blocked` flag + per-record outcomes).
-- Exit 0 = clean; exit 1 = blocked (inspect `reason`).
+- `--reconcile-only` is an alias. Do not use `--testmode` for recovery. That mode skips real pending records.
+- Startup and reconciliation-only runs sweep `intent`, `submitted-unknown` and `accepted`. They do not scan the entire broker history or replay resolved records. A missing order-state file is treated as empty.
+- A matching duplicate rejection can cause the original order to be adopted. A broker lookup indicating no such order resolves the record as `resolved-no-order`. Verify this result against the correct account. Connectivity or authentication errors require investigation.
+- Only `filled`, `canceled`, `expired` and `rejected` are final for reconciliation. If a nonfinal order (including `pending_cancel`, `suspended` or an unknown status) cannot be resolved, keep the scheduler paused. Inspect it again at the broker and reconcile once the outcome is definitive.
+- A positive fill, even on cancellation or expiry, is credited as `resolved-filled`. Only the increase over `applied_credit` is applied to lots. Sells reduce the oldest lots first. A zero-fill terminal outcome is recorded as `resolved-canceled`. Remaining shares after a partial sell still carry risk.
 
-### 2. Corrupt `order_state_{SYMBOL}.json`
+The command prints JSON with `symbol`, `pid`, `blocked` and `records`. A handled block includes `reason` and exits 1. A lock or startup failure may produce only stderr. Exit 0 with `blocked: false` means the sweep finished. It does **not** certify agreement with the broker. Inspect every outcome and follow step 4.
 
-1. Quarantine (rename, do not delete for evidence):
-   `mv trade/order_state_SSO.json trade/order_state_SSO.json.corrupt.$(date +%s)`
-2. Run `--reconcile_only`: with no state file, reconciliation cannot act further;
-   the broker remains the source of truth — positions/orders must be verified
-   manually in the Alpaca paper dashboard.
-3. A fresh full run rebuilds state from scratch. Because resubmission replays new
-   client_order_ids and signals previously acted on are already in
-   `acted_signals_*.json` (if intact), duplicates remain prevented.
+## 3. Resolve specific faults before resuming
 
-### 3. Corrupt `entry_prices_{SYMBOL}.json`
-
-1. The run stays BLOCKED; a quarantine copy `entry_prices_{SYMBOL}.json.corrupt-*`
-   is made and the original is left untouched for the next runs.
-2. Decide with the broker paper dashboard: which fills were already credited?
-   The order-state file records `fill_watermark` per COID.
-3. When consensus is reached, an operator may reconstruct the file with
-   `{"lots": [...], "applied_credit": {...}}` (JSON, integer credit qty per COID)
-   OR restore from backup. Then run `--reconcile-only` to confirm clean.
-
-### 3b. Corrupt `acted_signals_{SYMBOL}.json`
-
-1. Quarantine it (`mv ... .corrupt.$(date +%s)`).
-2. Run `--reconcile_only`: fills recorded in order_state repair
-   acted-signals keys up via `resolved-filled` records (for signal types other
-   than `stop`).
-3. NOTE: while the acted-signals file is missing, the duplicate-SIGNAL guard is
-   weakened (order-level duplicate protection via `client_order_id` still works).
-   Retrospectively verify no double position exists before the next full run.
-
-### 4. Order-intent persistence failure before submission (disk full/permissions)
-
-- No broker order was sent (submission ABORTED by design).
-- Check disk space/permissions for `trade/`.
-- Then `--reconcile_only` to confirm clean, followed by a normal run.
-
-### 5. Stale execution lock
-
-- Locks contain `{pid, acquired_at}`; a dead pid is removed automatically.
-- A corrupt (pid-less) lock file means the holder died between creation and
-  payload write — it is safe to remove manually (`rm trade/.lock_{SYMBOL}`).
-- If a live pid still holds the lock when it should not: verify the process
-  (`ps -p <pid>`), kill it if it is genuinely dead/hung, then rerun.
-- If the pid is owned by another user (`PermissionError`), verify ownership
-  manually — the trader will not remove a foreign live lock.
-
-## CLI reference
-
-| Command | Behavior |
+| Symptom | Recovery |
 |---|---|
-| normal run | reconcile pending records → reconcile-side retries only → trading loop |
-| `--reconcile_only` | lock + reconciliation + JSON summary to stdout; NO new orders |
-| exit 0 | clean |
-| exit 1 | blocked (see `reason` in stderr/JSON) |
+| Timeout or lost submit response | Retain the pending record, inspect the matching client ID, restore connectivity and reconcile. Include fills during any cancellation. |
+| Disk full or permissions error | Restore write access. Failure to persist an initial intent aborts that submission. A later write failure may occur **after** submission or a fill. Check the broker and reconcile before another run. |
+| Corrupt or missing order state after prior trading | Keep evidence in place until a verified restore is available. Recover a consistent backup and account for every later intent and fill from broker history. Deleting the file loses the reconciliation queue. |
+| Corrupt entry ledger or a sell larger than local lots | A detected corrupt current-format ledger blocks execution and triggers a quarantine-copy attempt (`*.corrupt-<epoch>`). Restore matching lots, fill credits and order records. Compare each `fill_watermark` with broker fills. A broker average price alone cannot reconstruct FIFO lots or credits. |
+| Corrupt or missing acted signals | Recover the signal list from a consistent backup and subsequent non-stop fills. Reconciliation alone cannot rebuild it from previously resolved orders. Confirm the five-calendar-day lookback cannot replay an acted signal. |
+| Execution lock | The code retries a lock with a verifiably dead PID. A live, recycled, inaccessible or unknown PID warrants manual inspection. An empty lock may still be in the process of creation. Remove a stale lock only after confirming no worker is using this state. |
+| Missing quote or analysis failure | Check the position directly. A data failure can disable signals, and a failed price or position lookup can also prevent the local stop check. Verify the data source and coverage before restarting. |
 
-## Known limitations
+If the state cannot be reconstructed with confidence, leave automated submissions disabled. Do not start a new ledger merely to clear a block.
 
-- Broker-side dedupe (422 on an already-active client_order_id → adopt) was
-  verified against the paper endpoint only.
-- Testmode writes to the same state directory, but records it creates carry
-  `testmode: true` and testmode reconciliation only resolves those; a real live
-  pending record is left untouched and stays recoverable by a live run.
-  Nevertheless prefer reconciling real pending orders BEFORE running testmode.
-- PID-liveness detection cannot detect a resurrected (recycled) PID.
+## 4. Verify before restoring the schedule
+
+- Compare broker quantity with the sum of remaining lot shares and review cost basis. A mismatch may only produce a warning.
+- Ensure no unexplained open order, missed fill, duplicated credit or pending client ID remains. Verify the local records belong to this account and exclude simulated activity.
+- Repeat reconciliation after any repair, recheck the broker and retain the outcome. A second pass should leave already credited fills unchanged. Resume normal execution only after all differences have been explained.
+
+For API-free regression coverage run `SKIP_API_TESTS=true python -m pytest -q tests/test_order_reconciliation.py tests/test_market_breadth_trader.py` in a clean test checkout. These fixtures exercise simulated responses. Live broker behavior requires separate verification.

@@ -18,7 +18,7 @@ The helpers retain `get_latest_market_date()` / `resolve_default_end_date(use_sa
 
 ## Saved and explicit bounds
 
-Saved-data *date resolution* reads only `data/sp500_price_data.csv`, requiring a valid unique daily date index and one positive finite price column. It makes no FMP request. Missing/corrupt cache is unverified. This does not make the rest of `--use_saved_data` strictly offline: constituents/acquisition can still use their existing API fallback paths, tracked in Issue #14.
+Saved-data *date resolution* reads only `data/sp500_price_data.csv`, requiring a valid unique daily date index and one positive finite price column. It makes no FMP request. Missing/corrupt cache is unverified. In analysis and backtests, `--use_saved_data` also keeps constituent and price acquisition offline. A missing or insufficient cache cannot trigger an FMP fallback. The [trader](../trade/design_market_breadth_trade.md) still uses Alpaca even when its FMP history is cached.
 
 `--end_date YYYY-MM-DD` is authoritative and bypasses default date lookup. It is validated but never silently clamped to another day (including weekends). `end_date < start_date` is an error. Explicit dates record user intent, not observed availability; metadata does not automatically certify them for publication.
 
@@ -28,4 +28,4 @@ Saved-data *date resolution* reads only `data/sp500_price_data.csv`, requiring a
 
 Sources distinguish FMP/cache observations, exchange-calendar candidates, weekday estimates and explicit requests. Only observed dates meeting expected freshness are publication-eligible. A default run with unverified fallback records the reason and fails with nonzero status before constituent acquisition or output generation. Verified stale data can still be analyzed for research, with `publication_eligible=false`.
 
-These date checks do not validate breadth coverage or the produced CSV/HTML content. Issue #9 owns the deployment gate consuming this metadata; this change alone does not prove a valid publication or update the deployed site. Do not deploy tracked/leftover reports after a failed analysis. Reason codes contain no raw provider exceptions or credentials. No current-main inclusion is claimed until the implementation PR merges.
+These date checks do not validate breadth coverage or the produced CSV/HTML content. The [publication gate](publication_gate.md) checks those separately before Pages upload. Do not deploy stale or tracked reports after a failed analysis.

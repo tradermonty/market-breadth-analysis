@@ -1,215 +1,53 @@
-# トレードログ機能 設計書
+# バックテストのトレードログ
 
-## 概要
-バックテストシステムに詳細なトレードログ機能を追加し、各トレードのエントリーからイグジットまでの情報を記録・出力できるようにします。
+[Backtest](../backtest/backtest.py) の `trades` は個別の売買履歴、`open_positions` は未決済の建玉、`trade_log` は決済した数量に対応する損益記録。Alpaca の注文・約定照合には別の[運用台帳](../trade/recovery_runbook.md)を使う。
 
-## 目的
-- トレードの詳細な分析を可能にする
-- エントリー・イグジットのタイミングと理由を記録
-- 各トレードの損益を追跡
-- CSV形式でエクスポートして外部ツールで分析可能にする
+## 当初計画と実装範囲
 
-## 記録する情報
+- 第 1 段階の FIFO 記録と CSV 出力は実装済み。
+- 第 2 段階の自動保存は CLI 側で実装済み。専用のコンソール表示メソッドは未実装。
+- 第 3 段階の勝敗別の詳細分析は提案段階。既存の `calculate_performance()` は戦略全体と買い持ちの指標を出力する。
 
-### 各トレードごとに記録する項目
-1. **Trade ID** - トレード番号（連番）
-2. **Entry Date** - エントリー日時
-3. **Entry Price** - エントリー価格
-4. **Entry Shares** - エントリー数量
-5. **Entry Cost** - エントリー総コスト（手数料・スリッページ込み）
-6. **Entry Reason** - エントリー理由（short_ma_bottom, long_ma_bottom, background_color_change）
-7. **Exit Date** - イグジット日時
-8. **Exit Price** - イグジット価格
-9. **Exit Shares** - イグジット数量
-10. **Exit Proceeds** - イグジット総収益（手数料・スリッページ控除後）
-11. **Exit Reason** - イグジット理由（peak exit, stop loss, background color change）
-12. **Holding Days** - 保有日数
-13. **Profit/Loss ($)** - 損益（ドル）
-14. **Profit/Loss (%)** - 損益率（パーセント）
-15. **Cumulative P/L** - 累積損益
+## 保存のタイミング
 
-## 実装設計
-
-### 1. データ構造の追加
-
-#### Backtestクラスに追加するプロパティ
-```python
-self.trade_log = []  # 完結したトレードの詳細ログ
-self.open_positions = []  # 現在オープンしているポジションの詳細
-```
-
-#### trade_logの構造
-```python
-{
-    'trade_id': int,
-    'entry_date': pd.Timestamp,
-    'entry_price': float,
-    'entry_shares': int,
-    'entry_cost': float,
-    'entry_reason': str,
-    'exit_date': pd.Timestamp,
-    'exit_price': float,
-    'exit_shares': int,
-    'exit_proceeds': float,
-    'exit_reason': str,
-    'holding_days': int,
-    'pnl_dollar': float,
-    'pnl_percent': float,
-    'cumulative_pnl': float
-}
-```
-
-#### open_positionsの構造
-```python
-{
-    'entry_date': pd.Timestamp,
-    'entry_price': float,
-    'entry_shares': int,
-    'entry_cost': float,
-    'entry_reason': str
-}
-```
-
-### 2. メソッドの変更
-
-#### 2.1 _execute_entry()の変更
-- 現在: tradesリストにBUY情報を追加
-- 変更後: tradesリストに加えて、open_positionsにも詳細情報を追加
-
-#### 2.2 _execute_exit()の変更
-- 現在: tradesリストにSELL情報を追加
-- 変更後:
-  - open_positionsから対応するエントリー情報を取得
-  - エントリーとイグジットの情報を組み合わせて完結したトレードとしてtrade_logに記録
-  - FIFOロジックで複数エントリーに対応
-
-#### 2.3 新規メソッドの追加
-
-**_record_completed_trade()**
-```python
-def _record_completed_trade(self, entry_info, exit_date, exit_price,
-                            exit_shares, exit_proceeds, exit_reason):
-    """完結したトレードをtrade_logに記録"""
-```
-
-**save_trade_log()**
-```python
-def save_trade_log(self, filename=None):
-    """トレードログをCSVファイルとして保存"""
-```
-
-**print_trade_log()**
-```python
-def print_trade_log(self, limit=None):
-    """トレードログをコンソールに表示"""
-```
-
-### 3. 出力形式
-
-#### 3.1 CSV出力
-- ファイル名: `reports/trade_log_{symbol}_{start_date}_{end_date}.csv`
-- エンコーディング: UTF-8
-- 区切り文字: カンマ
-
-#### 3.2 コンソール出力
-- 表形式で見やすく表示
-- デフォルトで全トレードを表示
-- limitパラメータで表示件数を制限可能
-
-### 4. 複数ポジション対応
-
-現在のシステムは段階的な買い増しに対応しているため、以下のロジックで処理:
-
-1. **エントリー時**: open_positionsリストに追加（複数エントリー可能）
-2. **イグジット時**: FIFOロジックで古いエントリーから順にマッチング
-3. **部分イグジット**:
-   - partial_exitが有効な場合、売却した分だけをtrade_logに記録
-   - 残ったポジションはopen_positionsに残る
-
-### 5. 既存機能への影響
-
-#### 影響なし
-- 既存のtradesリスト - そのまま維持（後方互換性）
-- パフォーマンス計算ロジック - 変更なし
-- 可視化機能 - 変更なし
-
-#### 追加される機能
-- run()メソッドの最後にtrade_logの自動保存
-- calculate_performance()でtrade_logの統計情報を表示
-
-### 6. 使用例
+- 単一銘柄 CLI とマルチ ETF 実行スクリプトは、`run()` の後に完了した取引があれば `save_trade_log()` を呼ぶ。
+- Python から `run()` だけを呼んでもトレードログ CSV は保存されない。`save_trade_log()` を明示的に呼ぶ。既定の出力先は `reports/trade_log_{symbol}_{start_date}_{end_date}.csv`。取引がなければ新しい CSV は作成されない。同じ期間の以前のファイルと混同しないこと。
+- 以下は実行済みの `Backtest` インスタンスを `bt` として受け取る例。
 
 ```python
-# バックテスト実行
-backtest = Backtest(
-    start_date='2020-01-01',
-    end_date='2024-12-31',
-    symbol='SSO',
-    # ... その他のパラメータ
-)
-backtest.run()
+import pandas as pd
 
-# トレードログをコンソールに表示（最新10件）
-backtest.print_trade_log(limit=10)
 
-# トレードログをCSVに保存
-backtest.save_trade_log()
-
-# トレードログをDataFrameとして取得（さらなる分析用）
-trade_df = pd.DataFrame(backtest.trade_log)
+def inspect_trades(bt):
+    frame = pd.DataFrame(bt.trade_log)
+    if not frame.empty:
+        print(frame.tail(10).to_string(index=False))
+        bt.save_trade_log()
+    return frame
 ```
 
-### 7. テスト計画
+## CSV 仕様
 
-1. **単一トレードのテスト**
-   - 1回のエントリー・イグジットが正しく記録されるか
+[CSV 出力処理](../backtest/visualization.py) は UTF-8、カンマ区切り、ヘッダーあり、行インデックスなしで次の 15 列を書き出す。日付は `YYYY-MM-DD` 形式。
 
-2. **複数ポジションのテスト**
-   - 段階的な買い増しが正しく記録されるか
-   - FIFOロジックが正しく動作するか
+| 列（出力順） | 内容 |
+|---|---|
+| `trade_id` | 決済記録ごとの連番 |
+| `entry_date`, `entry_price`, `entry_shares`, `entry_cost`, `entry_reason` | エントリー日、価格、今回決済した分の数量とコスト、理由 |
+| `exit_date`, `exit_price`, `exit_shares`, `exit_proceeds`, `exit_reason` | 決済日、価格、数量、手取り額、理由 |
+| `holding_days` | 決済日とエントリー日の差（暦日） |
+| `pnl_dollar`, `pnl_percent`, `cumulative_pnl` | 手取り額から取得コストを引いた損益、取得コストに対する損益率（%）、累積損益 |
 
-3. **部分イグジットのテスト**
-   - partial_exitが有効な場合の記録が正しいか
+## 数量とコストの照合
 
-4. **各種イグジット理由のテスト**
-   - peak exit
-   - stop loss
-   - trailing stop
-   - background color change
+`_process_exit_fifo()` が古い建玉から順に対応付け、`_record_completed_trade()` が対応した数量ごとに 1 行を記録する。複数の建玉をまとめて売ると 1 件の売却から複数行ができる。例えば 10 株を 4 株と 6 株に分けて売却したときは、両行の `entry_shares` はそれぞれ 4 と 6 になる。価格にはスリッページを反映し、取得コストと手取り額には手数料も反映する。
 
-5. **CSV出力のテスト**
-   - ファイルが正しく作成されるか
-   - データが正しくフォーマットされているか
+`--partial_exit` はピークや背景色による対象シグナルの売却数量に適用する。損切り、週足トレーリング、第 2 段階の決済、期間末の清算は残数をすべて売却する。各モードの違いは[バックテスト仕様](../backtest/backtest_design.md)を参照。
 
-## 実装の優先順位
+## 回帰テスト
 
-### Phase 1 (必須)
-1. trade_logとopen_positionsのデータ構造追加
-2. _record_completed_trade()メソッドの実装
-3. _execute_entry()と_execute_exit()の変更
-4. save_trade_log()メソッドの実装
+[テスト用環境](dependencies.md)でリポジトリのルートから実行する。
 
-### Phase 2 (推奨)
-1. print_trade_log()メソッドの実装
-2. run()メソッドでの自動保存機能
-
-### Phase 3 (オプション)
-1. トレードログの統計サマリー表示
-2. 勝ちトレード/負けトレードの詳細分析
-
-## 注意事項
-
-1. **メモリ使用量**: 長期間のバックテストでは大量のトレードログが蓄積される可能性があるが、通常のバックテスト期間（数年〜10年程度）では問題ないと想定
-
-2. **後方互換性**: 既存のtradesリストは維持し、既存コードへの影響を最小限にする
-
-3. **複数ポジション管理**: 現在のシステムが段階的な買い増しに対応しているため、FIFOロジックで適切に処理する必要がある
-
-4. **パフォーマンス**: ログ記録による処理速度への影響は最小限（1トレードあたり数ミリ秒未満）と想定
-
-## 期待される効果
-
-1. **分析の深化**: 各トレードの詳細を把握し、戦略の改善ポイントを特定
-2. **外部ツール連携**: CSV出力により、Excel、Python、Rなどでさらなる分析が可能
-3. **監査証跡**: 全トレードの記録により、バックテスト結果の検証が容易
-4. **パターン発見**: エントリー・イグジット理由別のパフォーマンス分析が可能
+```sh
+SKIP_API_TESTS=true python -m pytest -q tests/test_trade_logging.py tests/test_full_liquidation.py
+```

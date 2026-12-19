@@ -2,28 +2,11 @@
 
 [日本語版はこちら](README-ja.md)
 
-A tool for analyzing and visualizing the market breadth of S&P500 stocks.
-
-## Features
-
-- Fetch price data for all S&P500 stocks
-- Calculate breadth indicators based on 200-day and 50-day moving averages
-- Visualize breadth indicators and S&P500 price movements (2-panel or 3-panel layout)
-- Identify trend reversal points through peak detection
-- Save and reuse historical data without requiring an API key
-- Backtest trading strategies based on market breadth signals
-- Multi-ETF backtesting capabilities
-- Detailed trade logging with 15 data points per trade (entry/exit dates, prices, P&L, etc.)
-- Export trade logs to CSV for external analysis
-- TradingView Pine Script compatible backtest mode
-- Two-stage exit strategy (50% profit-take + trend break)
-- Volatility-based (ATR) stop loss
-- Bullish regime suppression for peak exits
-- Plotly-based interactive charts (market breadth visualization)
+Track the share of S&P 500 stocks above their 200-day and 50-day moving averages. Explore the published charts, run a local analysis or backtest a strategy using confirmation dates.
 
 ## Live Data (GitHub Pages)
 
-The latest market breadth data is updated automatically every weekday after the US market close and published to GitHub Pages:
+The producer is scheduled at 23:00 UTC on weekdays. The [publication gate](docs/publication_gate.md) checks outputs before deployment. Check the CSV market date for freshness.
 
 | Resource | URL |
 |---|---|
@@ -35,103 +18,111 @@ The latest market breadth data is updated automatically every weekday after the 
 GitHub [disables scheduled workflows after 60 days without repository activity](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
 The daily workflow checks the default branch and pushes an empty keepalive commit only when its latest commit is at least 30 days old. Only this job has `contents: write`; it runs independently of analysis and never commits generated data. Branch rules must allow this bot push. If the workflow is already disabled, a repository administrator must enable it with `gh workflow enable daily-market-breadth.yml` and run `gh workflow run daily-market-breadth.yml --ref main` to refresh the feed.
 
-## Prerequisites
+## First run without market data
 
-- CPython 3.11 (supported; see [locked environments](docs/dependencies.md))
-- Required Python packages (listed in requirements.txt)
-- API Keys (Optional):
-  - FMP API Key (Financial Modeling Prep)
-    - Pricing & docs: https://site.financialmodelingprep.com/developer/docs/
-    - Not required if using saved data
-  - GitHub Token (for triggering workflow updates)
-    - Fine-grained PAT with Actions: Read and write permission
-    - Only needed for `trigger_market_breadth.py`
+Use CPython 3.11 and uv 0.12.17. From a POSIX shell, install the core profile and run a synthetic analysis without credentials or data downloads.
 
-## Installation
-
-1. Clone the repository:
 ```bash
-git clone [repository-url]
-cd market_breadth
-```
-
-2. Install required packages:
-```bash
+git clone https://github.com/tradermonty/market-breadth-analysis.git
+cd market-breadth-analysis
 uv sync --locked
-source .venv/bin/activate
+. .venv/bin/activate
+python scripts/smoke_headless.py
+python market_breadth.py --help
+python backtest/backtest.py --help
+python trade/run_market_breadth_trade.py --help
+python trigger_market_breadth.py --help
 ```
 
-Use uv 0.12.17. The default profile supports headless analysis/HTML/CSV; PNG,
-trading and tests are optional. Install/refresh commands, Python/OS support,
-Chrome/Qt requirements and the hash-pinned pip compatibility export are documented
-in [Locked environments](docs/dependencies.md). Saved-data execution needs existing
-caches; `python scripts/smoke_headless.py` provides a synthetic API-free example.
+The smoke test blocks network calls, builds temporary caches, checks Plotly HTML and both CSVs and removes the temporary files. Run it before installing optional profiles. The core profile supports backtests. Market breadth PNG export needs the `png` extra and compatible Chrome. See [locked environments](docs/dependencies.md) for installation, OS support and the hash-pinned pip export.
 
+## Analysis and saved data
 
-3. Set up environment variables (Optional):
-Copy the `.env.sample` file to `.env` and edit it:
+From the repository root, use `python market_breadth.py --include_50ma` to fetch data and populate the analysis cache. This needs a [Financial Modeling Prep](https://site.financialmodelingprep.com/developer/docs/) API key with access to the required endpoints. Set `FMP_API_KEY` in the environment or a private `.env` based on `.env.sample`. Keep credentials and data out of Git.
+
+| Analysis option | Behavior |
+|---|---|
+| `--start_date`, `--end_date` | YYYY-MM-DD. Start defaults to today minus 3,650 days. End defaults to the latest observed completed NYSE session. An explicit end must have sufficient eligible data on that date. |
+| `--data-arrival-grace-minutes` | 30 minutes after close before the new session is expected for freshness checks. See [date resolution](docs/market_date_resolution.md). |
+| `--short_ma`, `--include_50ma` | The short EMA of breadth uses 8 bars by default (5, 8, 10 or 20). Add the optional 50-day panel and columns with the second flag. Pages uses both panels of breadth plus SPY. |
+| `--min_coverage` | 0.9 by default, in (0, 1]. Check each enabled window on the required end date. |
+| `--use_saved_data`, `--no_export_csv`, `--debug` | Use cached data only, skip CSV generation or enable diagnostics, respectively. |
+
+### Caches under `data/`
+
+- `sp500_all_stocks.csv` holds a date index and one price column per ticker. FMP symbols are preserved, including dots. Offline runs derive the universe from the header.
+- `sp500_price_data.csv` holds the SPY proxy used by the analysis. Backtests may also need `{SYMBOL}_ohlc_data.csv` (open, high, low, close, adjusted_close) or `{SYMBOL}_price_data.csv` (adjusted_close). The analysis command alone does not populate every backtest input.
+- The price loader prefers `adjClose`, then `adjusted_close`, then `close`. History can change on refresh. Reusing one constituent set over time introduces survivorship bias. See [CSV usage](docs/csv_usage.md) and [research provenance](docs/research_provenance.md).
+
+For analysis and backtests, `--use_saved_data` never falls back to FMP. Missing, unreadable or insufficient required inputs fail the run. Coverage uses NYSE sessions. Missing optional warm-up history warns. A symbol-specific `{SYMBOL}_first_available.json` recorded by a prior fetch can establish a later inception. The backtest requests the constituent history starting **two years before** the requested start.
+
+These commands require matching caches. A clean checkout can exercise the same examples via the fixtures in `tests/test_critical_e2e.py`.
+
 ```bash
-cp .env.sample .env
-```
-```
-FMP_API_KEY=your_fmp_api_key        # For fetching fresh stock data from FMP
-GITHUB_TOKEN=your_github_pat_here   # For triggering workflow updates (optional)
+python market_breadth.py --use_saved_data --start_date 2022-01-03 --end_date 2024-06-03 --include_50ma
+python backtest/backtest.py --symbol SPY --use_saved_data --no_show_plot --start_date 2022-01-03 --end_date 2024-06-03
 ```
 
-## Usage
+### Reading the output
 
-### Market Breadth Analysis
+In `reports/`, analysis writes `market_breadth.html`, optional `market_breadth.png` and `market_date_resolution.json`. CSV export writes `market_breadth_data.csv` and `market_breadth_summary.csv`, plus dated copies with `_YYYYMMDD_ma{N}` before the extension. The suffix uses the run date. Check `Date` and the summary's `Analysis Period End` for the market date.
 
-Basic usage (requires API key):
-```bash
-python market_breadth.py
-```
+| Data fields | Meaning |
+|---|---|
+| `Date`, `S&P500_Price`, `Breadth_Index_Raw` | Session, SPY proxy and fraction of eligible stocks above their 200-day simple moving average. A stock needs both a price and a full SMA window. No eligible stocks gives a missing fraction. |
+| `Eligible_Count_200`, `Missing_Count_200`, `Above_Count_200`, `Coverage_200` | Eligible, ineligible, above-SMA counts and eligible / expected universe. The 50-day panel adds corresponding `_50` fields and `Breadth_50_Index_Raw`. |
+| `Breadth_Index_200MA`, `Breadth_Index_{N}MA`, `Breadth_200MA_Trend`, `Bearish_Signal` | Long and short EMAs of raw breadth, long trend and pink shading when the trend is −1 and the short EMA is below the long EMA. |
+| `Is_Peak`, `Is_Trough` and variants | Retrospective chart markers. Future bars may change them. Never use their pivot date as a trade date. |
+| `TV_Peak_Confirmed`, `TV_Long_Trough_Confirmed`, `TV_Short_Trough_Confirmed` | True on the confirmation bar for pivots of smoothed 200-day breadth. Settings and warm-up can differ from a backtest. See [signal timing](docs/signal_timing.md). |
 
-Using saved data:
-```bash
-python market_breadth.py --use_saved_data
-```
+The summary contains `Metric,Value` pairs with dates, trading days, counts and averages. For the deployed column list, see [llms.txt](https://tradermonty.github.io/market-breadth-analysis/llms.txt).
 
-With additional options:
-```bash
-python market_breadth.py --start_date 2020-01-01 --short_ma 20 --use_saved_data
+## Backtesting and execution
 
-# Include 50-day MA breadth as a third panel
-python market_breadth.py --use_saved_data --include_50ma
-```
+Use `python backtest/backtest.py --help` for all flags. Defaults below apply to the single-symbol CLI.
 
-### Backtesting
+| Option | Default and behavior |
+|---|---|
+| `--symbol`, `--start_date`, `--end_date` | SSO, ten calendar years before end, today |
+| `--initial_capital`, `--slippage`, `--commission` | 50000, 0.0005 and 0.0001 per side |
+| `--ma_type`, `--short_ma`, `--long_ma` | ema (sma available), 5 and 200. The short default differs from the published chart. |
+| `--tv_mode`, `--pyramiding` | TV on, pyramiding off. Standard TV signals fill at the confirmation close. An existing stop can trigger on the adjusted low and gap through the stop at the open. |
+| `--tv_pine_compat` | Queue signals for the next open, force TV, disable pyramiding and enhanced exits, set slippage to 0 and commission to 0.0002. Retain the chosen fixed stop. |
+| `--tv_breadth_csv`, `--tv_price_csv` | For paired external inputs use date/close for breadth and date/open/high/low/close for price. The public CSV uses `Breadth_Index_Raw`. Set `--tv_breadth_scale fraction` for 0–1 or `percent` for 0–100. The `auto` default selects percent only if the first nonzero observation exceeds 1. Supply consistent price scales. The TV loader uses the exported close as adjusted close. |
+| `--chart_mode` | Use with `--no-tv_mode`. Walk-forward detection can differ from retrospective markers. |
+| `--enable_weekly_trailing` | Off. Preserves TV mode, requires OHLC and is incompatible with Pine compatibility. A weekly exit executes at the next open when available. |
+| `--stop_loss_pct`, `--use_trailing_stop`, `--trailing_stop_pct` | Fixed 0.08 by default. Optional trailing distance 0.20. |
+| `--use_volatility_stop`, `--vol_atr_period`, `--vol_atr_multiplier` | Optional TV stop. The legacy names refer to sample standard deviation of close-to-close returns over 14 bars times 2.5. No true range enters the calculation. |
+| `--two_stage_exit`, `--partial_exit`, `--bullish_regime_suppression` | Optional peak profit-taking then trend break, partial signal exits and bullish peak suppression. Stops, stage two and final liquidation close the remaining position. |
+| `--no_show_plot`, `--debug` | Save via Matplotlib Agg without displaying, or print diagnostics. |
 
-Single symbol backtesting:
-```bash
-# Basic backtest with trade logging
-python backtest/backtest.py --symbol SPY --use_saved_data
+With the volatility stop, the reference is the highest adjusted close (`--no-vol_trailing_mode` uses the entry basis). The stop equals reference × (1 − multiplier × return standard deviation), with the fixed percentage during warm-up. An intraday check uses data through the preceding close. See [trade comparison](docs/trade_comparison.md) for comparison rules.
 
-# Backtest with custom parameters
-python backtest/backtest.py --symbol SSO --start_date 2020-01-01 --end_date 2023-12-31 --stop_loss_pct 0.08 --use_saved_data
+The backtest writes `reports/backtest_results_{SYMBOL}.png` and, when trades complete, `reports/trade_log_{SYMBOL}_{START}_{END}.csv`. Each row represents one FIFO match. Partial exits can produce several rows per position.
 
-# Debug mode to see detailed trade matching
-python backtest/backtest.py --symbol QQQ --debug --use_saved_data
-```
+- `trade_id`, `entry_date`, `entry_price`, `entry_shares`, `entry_cost`, `entry_reason`
+- `exit_date`, `exit_price`, `exit_shares`, `exit_proceeds`, `exit_reason`
+- `holding_days`, `pnl_dollar`, `pnl_percent`, `cumulative_pnl`
 
-Multi-ETF backtesting (automatically generates trade logs for each symbol):
-```bash
-# Run from project root to save outputs to reports/ directory
-python backtest/run_multi_etf_backtest.py
+`python backtest/run_multi_etf_backtest.py` uses a fixed ETF list and saved data (2008-01-01 to 2026-02-26). Run from the project root. It writes `reports/backtest_results_summary.md` and `reports/backtest_results_summary.csv`, continues on symbol failures, exits 1 if any fail and keeps the previous summary if all fail.
 
-# NOTE: Always run from the project root directory
-# Running with 'cd backtest' will save outputs to backtest/reports/ instead
-```
+### Trader
+
+`trade/run_market_breadth_trade.py` uses the `trading` extra and Alpaca credentials. Paper is the default broker endpoint. Order sizing uses broker cash. The trader’s `--initial_capital` does not cap exposure. Live trading requires a live endpoint and explicit confirmation. `--testmode` requires `--test_date`, simulates submissions, still reads Alpaca and can write state. `--use_saved_data` only replaces FMP history in this command. It does **not** disable orders. Use a separate checkout for test state.
+
+The trader checks its stop once in the closing window (`--closing_time_minutes`, default 20), using the current price. There is no continuous broker stop. A breadth failure disables signal trades while the stop check can still sell. After a broker failure, pause scheduling and inspect open orders and fills. Follow [broker recovery](trade/recovery_runbook.md) before using `--reconcile_only` on the same account and symbol. This command can repair local state and cancel an adopted order after a timeout. It does not submit orders.
+
+## Feed operations
 
 ### Fetching Data / Triggering Workflow
 
-Fetch the latest market breadth data from GitHub Pages, or trigger a workflow update if data is stale:
+These commands access GitHub. Automatic and forced dispatch require a repository token in `GITHUB_TOKEN` with Actions read and write permission.
 
 ```bash
 # Auto mode: fetch if fresh, trigger workflow if the market dates in the CSV are stale
 python trigger_market_breadth.py
 
-# Fetch CSV data only (no workflow trigger)
+# Validate both CSVs and print a preview, without dispatching
 python trigger_market_breadth.py --fetch-only
 
 # Force trigger the GitHub Actions workflow
@@ -151,11 +142,11 @@ result = fetch_market_breadth(max_age_hours=12)
 if result["status"] == "fresh":
     csv_data = result["csv_text"]  # Ready to analyze
 elif result["status"] == "triggered":
-    print(result["message"])  # "Workflow triggered. Data will be ready in ~5 minutes."
+    print(result["message"])  # Check the workflow before fetching again
 elif result["status"] == "pending":
     print(result["message"])  # Stale, but a recent or unfinished run already exists
 elif result["status"] == "error":
-    print(result["message"])  # Malformed feed or failed request; nothing was dispatched
+    print(result["message"])  # Check the feed and workflow status before retrying
 ```
 
 ### Monitoring the Feed
@@ -169,175 +160,24 @@ python scripts/monitor_feed.py
 
 See [docs/feed_monitoring.md](docs/feed_monitoring.md) for thresholds, notification settings, running it outside GitHub, and the recovery runbook.
 
-### Analyzing Trade Logs
+## Research and development
 
-After running a backtest, trade logs are saved to `reports/trade_log_{SYMBOL}_{START}_{END}.csv`. You can analyze them with:
+The [long-history scenarios](reports/downtrend_forecast.html) (2026-11-24) and [near-high study](reports/downtrend_forecast_high_price.html) (2026-10-02) are static snapshots. Daily publication copies them unchanged. Only a separate regeneration and commit updates them.
 
-```python
-import pandas as pd
+[Trade logging](docs/trade_logging_design.md) implements FIFO matching and CSV export. The proposed console method is unavailable. The [RSP design](docs/rsp-breadth-strategy-design.md) describes separate research. The ignored `rsp_breadth_strategy/` checkout, data and dependencies must be obtained and set up independently with its maintainer. Core installation does not reproduce its results.
 
-# Load trade log
-df = pd.read_csv('reports/trade_log_SPY_2020-01-01_2023-12-31.csv')
-
-# View summary statistics
-print(f"Total Trades: {len(df)}")
-print(f"Win Rate: {(df['pnl_dollar'] > 0).sum() / len(df) * 100:.1f}%")
-print(f"Average P&L: ${df['pnl_dollar'].mean():.2f}")
-print(f"Total P&L: ${df['pnl_dollar'].sum():.2f}")
-
-# Analyze by entry reason
-print(df.groupby('entry_reason')['pnl_dollar'].agg(['count', 'mean', 'sum']))
-```
-
-### Command Line Arguments
-
-#### Market Breadth Analysis
-- `--start_date`: Start date for analysis (YYYY-MM-DD format)
-  - Default: 10 years ago from today
-- `--short_ma`: Short-term moving average period (10 or 20)
-- `--use_saved_data`: Strict offline mode: use only cached data and never call the FMP API. Fails with a clear error if the cache is missing, unreadable or insufficient
-- `--include_50ma`: Add 50-day MA breadth panel (third panel in chart, additional columns in CSV)
-
-#### Backtesting
-- `--start_date`: Start date for backtesting (YYYY-MM-DD)
-- `--end_date`: End date for backtesting (YYYY-MM-DD)
-- `--symbol`: Symbol to backtest (e.g., SPY, QQQ, SSO)
-- `--initial_capital`: Initial capital for backtesting (default: 50000)
-- `--stop_loss_pct`: Stop loss percentage (default: 0.08)
-- `--use_trailing_stop`: Enable trailing stop instead of fixed stop
-- `--trailing_stop_pct`: Trailing stop percentage (default: 0.2)
-- `--ma_type`: Moving average type: 'ema' or 'sma' (default: ema)
-- `--debug`: Enable debug mode with verbose output
-- `--no_show_plot`: Save charts without displaying (useful for batch processing)
-- `--tv_mode`: Enable TradingView-aligned signal detection
-- `--tv_pine_compat`: Enable Pine-compatible TV backtest mode (strict defaults)
-- `--tv_breadth_csv`: Path to breadth CSV (e.g., S5TH export)
-- `--tv_price_csv`: Path to TV-exported price CSV
-- `--two_stage_exit`: Enable two-stage exit (50% profit-take + trend break)
-- `--use_volatility_stop`: Use ATR-based volatility stop instead of fixed stop
-- `--bullish_regime_suppression`: Suppress peak exits when breadth is above threshold
-
-### Data Storage and Reuse
-
-The tool now supports saving and reusing historical data:
-
-- Data is stored in the `data/` directory:
-  - `sp500_price_data.csv`: S&P 500 index price data
-  - `stock_data.csv`: Individual stock price data for all S&P 500 companies
-
-Workflow:
-1. First-time use (requires API key):
-   - Run without `--use_saved_data` to fetch and save data
-   - Data is automatically saved for future use
-2. Subsequent use:
-   - Run with `--use_saved_data` to use previously saved data
-   - No API key required
-   - Faster execution as no API calls are made
-   - A missing, unreadable or insufficient cache stops the run with a nonzero exit code; there is no API fallback
-   - Coverage is checked in NYSE sessions, so a weekend or holiday start or end date does not count as missing
-   - Warm-up history before the requested start only produces a warning, because it may predate a symbol's inception
-   - A start date before a symbol's first data is accepted only after a run without `--use_saved_data` has recorded that first date
-   - `python backtest/run_multi_etf_backtest.py` continues past a failed symbol and exits with code 1. If every symbol fails, it keeps the previous summary
-
-Note: To update the saved data with fresh market data, run without `--use_saved_data` (requires API key).
-
-### Data Source
-
-Financial Modeling Prep (FMP)
-- Provides US & global stock, ETF, and fundamental data
-- Free "demo" key available (limited speed / features)
-- Higher-tier plans unlock higher rate limits & historical coverage
-- S&P 500 ticker list is fetched via FMP API
-- Documentation: https://site.financialmodelingprep.com/developer/docs/
-
-## Output
-
-The following files are generated in the `reports/` directory:
-- `market_breadth_YYYYMMDD.png`: Graph showing breadth indicators and S&P500 price movements
-- `market_breadth_YYYYMMDD.csv`: Numerical data of breadth indicators
-- `backtest_results_{SYMBOL}.png`: Individual backtest chart for each symbol
-- `trade_log_{SYMBOL}_{START}_{END}.csv`: Detailed trade log with 15 columns per trade
-- `backtest_results_summary.md`: Detailed results report in Markdown format
-- `backtest_results_summary.csv`: Results data in CSV format
-
-### Trade Log Format
-
-Each trade log CSV contains the following columns:
-- `trade_id`: Sequential trade number
-- `entry_date`, `entry_price`, `entry_shares`, `entry_cost`: Entry details
-- `entry_reason`: Signal that triggered entry (e.g., "short_ma_bottom", "long_ma_bottom")
-- `exit_date`, `exit_price`, `exit_shares`, `exit_proceeds`: Exit details
-- `exit_reason`: Signal that triggered exit (e.g., "peak exit", "stop loss")
-- `holding_days`: Number of days position was held
-- `pnl_dollar`: Profit/loss in dollars
-- `pnl_percent`: Profit/loss as percentage
-- `cumulative_pnl`: Running total of all profits/losses
-
-### Graph Color Coding
-
-The pink background in the graph indicates the following conditions:
-- 200-day moving average trend is declining (breadth_ma_200_trend[i] == -1)
-- Short-term moving average is below the 200-day moving average (breadth_ma_short[i] < breadth_ma_200[i])
-
-This color coding helps visually identify market downtrends and weakness.
-
-### Sample Output
-
-```
-market_breadth_20240315.png
-```
-![Market Breadth Sample](reports/sample_output.png)
-
-In the sample graph above:
-- Blue line: S&P500 price movement (logarithmic scale)
-- Red line: Breadth indicator (percentage of stocks above 200-day moving average)
-- Pink background: Area indicating market strength and trend direction
-- Black dots: Peak points (market reversal points)
-
-## Development Setup
-
-### Pre-Commit Hooks
-
-This project uses pre-commit hooks to enforce code quality:
+To run the offline regression suite after the core smoke test, install the test profile.
 
 ```bash
-pip install pre-commit
-pre-commit install
+uv sync --locked --extra trading --group test
+SKIP_API_TESTS=true python -m pytest tests/ -q
 ```
 
-After setup, the following checks run automatically on every commit:
-- **ruff**: Linting and formatting (replaces flake8/isort/black)
-- **codespell**: Spell checking
-- **bandit**: Security scanning (SAST)
-- **detect-secrets**: Credential leak prevention
-- Trailing whitespace, EOF fixes, YAML validation
+See the [documentation checklist](docs/documentation_checklist.md) for CLI, schema and recovery checks. CI also checks lint, formatting, spelling, types, security, dependency locks and [critical coverage](docs/critical_validation.md).
 
-To run all hooks manually:
-```bash
-pre-commit run --all-files
-```
+![Historical chart example](reports/sample_output.png)
 
-### CI Pipeline
-
-GitHub Actions CI runs on PRs and pushes to `main` with three jobs:
-- **lint**: ruff check + format check + codespell
-- **security**: bandit + pip-audit + detect-secrets
-- **test**: Unit tests (no API key required)
-
-## System Requirements
-
-- Market breadth charts use Plotly (browser-based, no OS-specific backend needed)
-- Backtest charts use Matplotlib (macOS: TkAgg, Windows: Qt5Agg, Linux: Agg)
-- Minimum 8GB RAM recommended for backtesting
-- SSD storage recommended for faster data access
-
-## Notes
-
-- Keep your API key in the `.env` file and do not upload it to GitHub
-- Some FMP endpoints require a paid plan
-- Check FMP terms for commercial usage
-- Backtesting results are for educational purposes only
-- Past performance does not guarantee future results
+Backtests are educational simulations. Historical results do not guarantee future performance.
 
 ## License
 

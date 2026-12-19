@@ -115,8 +115,8 @@ def build_argument_parser():
         default='trend_break',
         help='Stage 2 exit mode: trend_break or ma_cross (default: trend_break)',
     )
-    parser.add_argument('--use_volatility_stop', action='store_true', help='Use volatility-based stop instead of fixed')
-    parser.add_argument('--vol_atr_period', type=int, default=14, help='Volatility calculation period (default: 14)')
+    parser.add_argument('--use_volatility_stop', action='store_true', help='TV stop using return standard deviation')
+    parser.add_argument('--vol_atr_period', type=int, default=14, help='Close-to-close return window (default: 14)')
     parser.add_argument(
         '--vol_atr_multiplier', type=float, default=2.5, help='Volatility stop multiplier (default: 2.5)'
     )
@@ -124,7 +124,7 @@ def build_argument_parser():
         '--vol_trailing_mode',
         action=argparse.BooleanOptionalAction,
         default=True,
-        help='Volatility stop trails highest price (use --no-vol_trailing_mode to disable)',
+        help='Volatility stop uses the highest close (use --no-vol_trailing_mode for entry basis)',
     )
     parser.add_argument(
         '--bullish_regime_suppression', action='store_true', help='Suppress peak exits in bullish regime'
@@ -140,7 +140,7 @@ def build_argument_parser():
     parser.add_argument(
         '--chart_mode',
         action='store_true',
-        help='Use chart-style peak/trough detection (find_peaks with distance=50 for long MA, '
+        help='Requires --no-tv_mode. Use chart-style peak/trough detection (distance=50 for long MA, '
         'no level filters). Walk-forward: signal dates may differ from chart peak/trough positions',
     )
 
@@ -148,7 +148,7 @@ def build_argument_parser():
     parser.add_argument(
         '--enable_weekly_trailing',
         action='store_true',
-        help='Enable weekly trailing stop exit (auto-disables tv_mode)',
+        help='Enable weekly trailing exits, keeping TV mode unchanged (incompatible with --tv_pine_compat)',
     )
     parser.add_argument(
         '--weekly_trailing_type',

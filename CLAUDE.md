@@ -12,14 +12,14 @@ Market Breadth Analysis Tool - A quantitative trading system that analyzes S&P50
 1. **Data Fetching** (`fmp_data_fetcher.py`) → Retrieves stock prices from Financial Modeling Prep API
 2. **Market Breadth Calculation** (`market_breadth.py`) → Computes breadth indicators and visualizations
 3. **Backtesting Engine** (`backtest/backtest.py`) → Simulates trading strategies with detailed trade logging
-4. **Multi-ETF Analysis** (`backtest/run_multi_etf_backtest.py`) → Runs parallel backtests across multiple symbols
+4. **Multi-ETF Analysis** (`backtest/run_multi_etf_backtest.py`) → Runs sequential backtests across multiple symbols
 
 ### Key Components
 
 **FMPDataFetcher** (`fmp_data_fetcher.py`)
-- Centralized API client with rate limiting (750 calls/min for Premium tier)
+- Centralized API client with rate limiting (configured ceiling of 750 calls/min, subject to provider terms)
 - Dynamic rate control that backs off on 429 errors
-- Caches S&P500 constituents and historical data
+- The analysis layer caches price history and derives offline tickers from its columns
 - Never call FMP API directly - always use this wrapper
 
 **Backtest Class** (`backtest/backtest.py`)
@@ -29,12 +29,12 @@ Market Breadth Analysis Tool - A quantitative trading system that analyzes S&P50
 - `save_trade_log()` exports CSV files: `reports/trade_log_{SYMBOL}_{START}_{END}.csv`
 - TradingView Pine Script compatible mode (`--tv_pine_compat`) with strict parameter defaults
 - Two-stage exit (`--two_stage_exit`): 50% profit-take at peak + trend-break exit for remainder
-- Volatility-based stop (`--use_volatility_stop`): ATR-based dynamic stop loss
+- Volatility-based stop (`--use_volatility_stop`): sample standard deviation of close-to-close returns using the legacy `--vol_atr_period` and `--vol_atr_multiplier` flags
 - Bullish regime suppression (`--bullish_regime_suppression`): suppress peak exits when breadth is high
 
 **Market Breadth Calculation** (`market_breadth.py`)
-- `calculate_above_ma()` computes percentage of stocks above 200-day MA
-- Peak detection with `find_peaks()` identifies trend reversals
+- `calculate_above_ma()` returns 1, 0 or NaN per stock. The row mean uses MA-eligible stocks only.
+- `find_peaks()` marks retrospective extrema. For trade timing, see [confirmation dates](docs/signal_timing.md).
 - `calculate_trend_with_hysteresis()` prevents whipsaw signals
 - Background color coding: Pink = downtrend (200MA declining + short MA < long MA)
 
@@ -42,7 +42,10 @@ Market Breadth Analysis Tool - A quantitative trading system that analyzes S&P50
 
 ### Run All Tests
 ```bash
-python -m pytest tests/ -v     # All 10 test files
+# From the repository root, CPython 3.11 and uv 0.12.17
+uv sync --locked --extra trading --group test
+. .venv/bin/activate
+SKIP_API_TESTS=true python -m pytest tests/ -v
 ```
 
 ### Run Single Test
@@ -58,6 +61,8 @@ python -m pytest tests/test_trade_logging.py::TestTradeLogging::test_06_pnl_calc
 - Use descriptive test names: `test_{number}_{feature_description}`
 
 ## Common Commands
+
+See [the bilingual contract checklist](docs/documentation_checklist.md). A clean checkout has no market data. Run `uv sync --locked` and `python scripts/smoke_headless.py` in the activated core-only environment before selecting extras. Use the [dependency guide](docs/dependencies.md) for all profiles.
 
 ### Market Breadth Analysis
 ```bash
@@ -102,7 +107,9 @@ python backtest/backtest.py --debug --symbol SSO --use_saved_data
 ```
 
 ### Key Arguments
-- `--use_saved_data`: Use cached CSV files instead of API calls (faster, no API key needed)
+- `--use_saved_data`: Analysis and backtests use local files only. In the trader this replaces FMP history only. Alpaca access and submissions remain possible. See [trader modes](trade/design_market_breadth_trade.md).
+- `--short_ma`: Defaults to 8 in analysis and 5 in the backtest and trader.
+- `--chart_mode`: Requires `--no-tv_mode`. Weekly trailing preserves TV mode and excludes Pine compatibility.
 - `--debug`: Enable verbose logging including trade pair matching details
 - `--no_show_plot`: Save charts without displaying (useful for batch processing)
 - `--stop_loss_pct`: Fixed stop loss percentage (default: 0.08)
@@ -114,7 +121,7 @@ python backtest/backtest.py --debug --symbol SSO --use_saved_data
 - `--tv_breadth_csv`: Path to breadth CSV (e.g., S5TH export with date/close columns)
 - `--tv_price_csv`: Path to TV-exported price CSV (date,open,high,low,close)
 - `--two_stage_exit`: Enable two-stage exit (50% profit-take + trend break)
-- `--use_volatility_stop`: Use ATR-based volatility stop instead of fixed stop
+- `--use_volatility_stop`: Use a close-to-close return standard deviation stop in normal TV mode
 - `--bullish_regime_suppression`: Suppress peak exits when breadth is above threshold
 - `--include_50ma`: Add 50-day MA breadth panel (third panel in chart, additional columns in CSV)
 
@@ -123,14 +130,21 @@ python backtest/backtest.py --debug --symbol SSO --use_saved_data
 ### File Structure
 ```
 data/
-  sp500_all_stocks.csv         # All S&P500 constituents (automatically saved)
+  sp500_all_stocks.csv         # Dates by ticker, used to infer the cached universe
+  sp500_price_data.csv         # SPY benchmark proxy
+  {SYMBOL}_ohlc_data.csv       # Symbol OHLC and adjusted close
   {SYMBOL}_price_data.csv      # Individual stock cache files
 
 reports/
-  market_breadth.png           # Latest breadth chart
+  market_breadth.html          # Interactive chart
+  market_breadth.png           # Optional PNG
+  market_breadth_data.csv      # Daily observations
+  market_breadth_summary.csv   # Metric,Value pairs
+  market_date_resolution.json  # End-date evidence
   backtest_results_{SYMBOL}.png
   trade_log_{SYMBOL}_{START}_{END}.csv  # Detailed trade logs
   backtest_results_summary.md
+  backtest_results_summary.csv
 ```
 
 ### Data Workflow
@@ -165,11 +179,11 @@ The backtest system now logs every trade with FIFO matching:
 trade_id, entry_date, entry_price, entry_shares, entry_cost, entry_reason, exit_date, exit_price, exit_shares, exit_proceeds, exit_reason, holding_days, pnl_dollar, pnl_percent, cumulative_pnl
 
 ### Design Reference
-See `docs/trade_logging_design.md` for complete specification including:
+See `docs/trade_logging_design.md` for the implemented contract, including
 - FIFO logic for multiple entries/exits
 - Partial exit handling
 - Cumulative P&L calculation
-- Phase 2 roadmap (console display, statistics)
+- CSV inspection in Python. The proposed console method is unavailable.
 
 ## Important Patterns
 
@@ -197,10 +211,10 @@ from market_breadth import (
 
 ### Charting Libraries
 - **market_breadth.py**: Uses Plotly for interactive charts (browser-based, no OS-specific backend needed)
-  - `plot_breadth_and_sp500_with_peaks()` returns a Plotly `Figure` object
-  - Exports to HTML (interactive) and optionally PNG (requires kaleido)
+  - `plot_breadth_and_sp500_with_peaks()` returns `(figure, chart_data)`
+  - Exports to HTML (interactive) and optionally PNG (requires Kaleido and Chrome)
 - **backtest/backtest.py**: Uses Matplotlib for backtest charts
-  - Has its own `_setup_matplotlib_backend()` method
+  - Uses `setup_matplotlib_backend()` from `backtest/visualization.py`. Headless rendering uses Agg.
   - macOS/Windows: Tries TkAgg, falls back to Agg
   - Linux: Uses Agg (non-interactive)
 
@@ -241,7 +255,7 @@ GitHub Actions runs on PRs and pushes to `main`:
 
 ### Before Committing
 1. Pre-commit hooks run automatically (`pre-commit install` required once)
-2. Run all tests: `python tests/test_trade_logging.py`
+2. Run API-free tests with `SKIP_API_TESTS=true python -m pytest tests/ -q`
 3. Ensure venv and CSV files are not staged (check .gitignore)
 4. Place test files in `tests/` directory
 5. Design docs go in `docs/` directory
@@ -276,8 +290,8 @@ Co-Authored-By: Claude <noreply@anthropic.com>
 ### FMP API Compliance
 - Use `fmp_fetcher.get_sp500_constituents()` for ticker list (not Wikipedia)
 - Historical data endpoint: `/api/v3/historical-price-full/{symbol}`
-- Rate limits: 750 calls/min (Premium), auto-throttles on 429
-- Batch requests when possible: `get_multiple_stock_data()`
+- Client ceiling of 750 calls/min, auto-throttles on 429
+- `get_multiple_stock_data()` fetches prices per ticker and assembles one frame
 
 ### Matplotlib Color Coding
 Pink background indicates market weakness:
@@ -291,7 +305,6 @@ if long_ma_trend[i] == -1 and short_ma[i] < long_ma[i]:
 - Backtesting: `backtest/` directory
 - Tests: `tests/` directory
 - Design docs: `docs/` directory
-- Archives: `archive/` (old versions, not active)
 - Trading automation: `trade/` (separate from backtesting)
 - Scripts: `scripts/` (TV-Python comparison tools)
-- RSP breadth strategy: `rsp_breadth_strategy/` (RSP breadth sub-project)
+- RSP breadth strategy: `rsp_breadth_strategy/` is an ignored external checkout. See the [separate setup notes](docs/rsp-breadth-strategy-design.md).

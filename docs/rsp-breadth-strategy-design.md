@@ -1,5 +1,13 @@
 # RSP主軸 + Market Breadth 戦略 設計書
 
+## この文書の位置づけ
+
+本体とは独立した研究プロジェクトの設計案と当時の集計記録。第 1〜10 節は提案と評価基準、第 11 節以降は別プロジェクトで報告された数値や実験手順を残したもの。本リポジトリのテストや本番トレーダーでこれらの結果を再現・採用したことを意味しない。
+
+- 想定配置は本体ルート直下の `rsp_breadth_strategy/`。[.gitignore](../.gitignore) の対象で、通常の clone や `uv sync --locked` では取得できない。このリポジトリには別プロジェクトの取得 URL や依存関係のロックは含まれていない。
+- 再現には管理者から対象リビジョンとデータの出所・ハッシュを確認し、別プロジェクトの手順に従って専用環境を用意する。以下のコマンドはいずれも `rsp_breadth_strategy/` から実行した当時の例。`src/` と `scripts/` はそのプロジェクトに属する。
+- 例の `../reports/market_breadth_data_20260214_ma8.csv` と `../data/prices_combined.csv` は本体に同梱されていない。入力期間、列、価格調整、取引費用、データ版の一致を確認する。最新の CSV で代用した場合は別実験として記録する。
+
 ## 1. 概要
 
 ### 1.1 目的
@@ -225,7 +233,7 @@ RSP（等ウェイトS&P500）を主軸に、Market Breadth を使ってリス�
 - IS最適パラメータ (`overheat=0.70, ratio_ma=5`) と OOS最適パラメータ (`overheat=0.80, ratio_ma=20`) が正反対
 - パラメータ最適化よりも頑健性を優先する運用が合理的
 
-### 再現コマンド
+### 独立プロジェクトでの実行記録
 
 ```bash
 # 感度分析（フル期間）
@@ -292,7 +300,7 @@ PYTHONPATH=src python3 scripts/sensitivity_sweep.py \
 
 ## 15. 統合評価スクリプト
 
-全分析パイプラインを一括実行する `scripts/evaluate_all.py` を提供。
+独立プロジェクトの `scripts/evaluate_all.py` を用いた当時の実行例。
 
 ```bash
 PYTHONPATH=src python3 scripts/evaluate_all.py \

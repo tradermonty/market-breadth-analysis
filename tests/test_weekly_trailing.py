@@ -5,7 +5,7 @@ Tests cover:
 2. Exit fires at next bar open with correct reason
 3. Transition weeks guard prevents early exit
 4. Mode conflict with tv_pine_compat raises ValueError
-5. Auto-disables tv_mode with warning
+5. Preserves tv_mode when enabled
 6. aggregate_to_weekly W-FRI resampling
 7. is_week_end detection
 8. chart_mode + weekly_trailing combo works
