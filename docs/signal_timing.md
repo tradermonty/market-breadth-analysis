@@ -17,6 +17,8 @@ All three use the breadth of stocks above their 200-day average. The long and sh
 
 These rules match the default TV pivot detector in `Backtest._precompute_tv_signals` on identical lines and dates. The publisher defaults to an 8-bar short EMA, while the backtest and trader default to 5. Match the smoothing, warm-up history, dates, universe and price inputs before comparing. Appending future bars to an unchanged series preserves earlier confirmations. A rolling start, revised prices or revised membership can change the input history and the results.
 
+For external inputs, the backtest recognizes the public `Breadth_Index_Raw` column. Use `--tv_breadth_scale fraction` for this CSV and `--tv_breadth_scale percent` for 0–100 exports. The `auto` default takes its unit from the first nonzero observation through the requested end date. A value above 1 selects percent. Other values select fraction. Later out-of-range data cause an error instead of silently rescaling earlier bars. Explicit units avoid ambiguity when percentage inputs begin at or below 1.
+
 ## Order of events
 
 | Path | Decision and execution |

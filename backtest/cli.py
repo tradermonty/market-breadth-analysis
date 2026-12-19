@@ -70,6 +70,12 @@ def build_argument_parser():
         help='Path to breadth CSV (e.g., S5TH export with date/close columns)',
     )
     parser.add_argument(
+        '--tv_breadth_scale',
+        choices=('auto', 'fraction', 'percent'),
+        default='auto',
+        help='CSV units: 0-1 or 0-100. Auto uses percent if the first nonzero value exceeds 1.',
+    )
+    parser.add_argument(
         '--tv_price_csv',
         type=str,
         default=None,

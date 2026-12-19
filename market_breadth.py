@@ -260,10 +260,10 @@ def load_breadth_series_from_csv(csv_path, value_col='close'):
     else:
         date_col = df.columns[0]
     df[date_col] = pd.to_datetime(df[date_col], utc=True).dt.tz_localize(None).dt.normalize()
-    df.set_index(date_col, inplace=True)
+    df = df.set_index(date_col)
 
     # Resolve value column with sensible fallbacks.
-    value_candidates = [value_col, 'close', 'breadth', 'value', 's5th']
+    value_candidates = [value_col, 'close', 'Breadth_Index_Raw', 'breadth', 'value', 's5th']
     series = None
     for candidate in value_candidates:
         resolved = column_lookup.get(candidate.lower())

@@ -120,6 +120,7 @@ class Backtest:
         weekly_ema_period=10,
         weekly_nweek_low_period=4,
         weekly_transition_weeks=3,
+        tv_breadth_scale='auto',
     ):
         self.symbol = symbol  # Changed to allow symbol specification
         self.start_date = start_date
@@ -148,6 +149,9 @@ class Backtest:
         self.tv_mode = tv_mode
         self.tv_pine_compat = tv_pine_compat
         self.tv_breadth_csv = tv_breadth_csv
+        if tv_breadth_scale not in ('auto', 'fraction', 'percent'):
+            raise ValueError('tv_breadth_scale must be auto, fraction or percent')
+        self.tv_breadth_scale = tv_breadth_scale
         self.tv_price_csv = tv_price_csv
         self.pivot_len_long = pivot_len_long
         self.pivot_len_short = pivot_len_short
@@ -332,12 +336,24 @@ class Backtest:
             raise ValueError('tv_breadth_csv is not configured')
 
         breadth_series = load_breadth_series_from_csv(self.tv_breadth_csv)
+        if self.end_date is not None:
+            breadth_series = breadth_series.loc[: self.end_date]
         if breadth_series.empty:
             raise ValueError(f'No breadth data found in CSV: {self.tv_breadth_csv}')
 
         breadth_series = breadth_series.astype(float).sort_index()
-        if breadth_series.max() > 1.5:
+        # A later bar must never rescale already observed history. Leading zeroes
+        # have the same meaning in either unit. Pin the unit for ambiguous inputs.
+        scale = self.tv_breadth_scale
+        if scale == 'auto':
+            nonzero = breadth_series[breadth_series != 0]
+            scale = 'percent' if not nonzero.empty and nonzero.iloc[0] > 1 else 'fraction'
+        if scale == 'percent':
             breadth_series = breadth_series / 100.0
+        if not breadth_series.between(0, 1).all():
+            raise ValueError(
+                f'Breadth outside [0, 1] after {scale} conversion. Check --tv_breadth_scale and CSV units.'
+            )
 
         breadth_series.name = 'breadth_index'
         if self.debug:
@@ -1674,6 +1690,7 @@ def main():
         tv_mode=args.tv_mode,
         tv_pine_compat=args.tv_pine_compat,
         tv_breadth_csv=args.tv_breadth_csv,
+        tv_breadth_scale=args.tv_breadth_scale,
         tv_price_csv=args.tv_price_csv,
         pivot_len_long=args.pivot_len_long,
         pivot_len_short=args.pivot_len_short,

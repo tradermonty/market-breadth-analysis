@@ -90,3 +90,29 @@ def test_newest_first_prices_are_sorted_before_ma_and_ema(monkeypatch):
     bt.run()
     pd.testing.assert_series_equal(bt.long_ma_line, raw.ewm(span=200, adjust=False).mean(), check_freq=False)
     assert bt._tv_peak_signals == _signals(raw)[0]
+
+
+def test_external_scale_cannot_change_prior_bars(tmp_path):
+    path = tmp_path / 'tv.csv'
+    path.write_text('date,close\n2026-01-02,0.8\n2026-01-05,0.1\n')
+    auto = Backtest(tv_breadth_csv=path)
+    percent = Backtest(tv_breadth_csv=path, tv_breadth_scale='percent')
+    initial = percent._load_tv_breadth_index()
+    assert initial.tolist() == pytest.approx([0.008, 0.001])
+    assert auto._load_tv_breadth_index().tolist() == [0.8, 0.1]
+    path.write_text(path.read_text() + '2026-01-06,52\n')
+    with pytest.raises(ValueError, match='tv_breadth_scale'):
+        auto._load_tv_breadth_index()
+    pd.testing.assert_series_equal(percent._load_tv_breadth_index().iloc[:2], initial)
+    auto.end_date = '2026-01-05'
+    assert auto._load_tv_breadth_index().tolist() == [0.8, 0.1]
+
+
+def test_external_percent_and_public_feed_columns(tmp_path):
+    path = tmp_path / 'tv.csv'
+    path.write_text('date,close\n2026-01-02,50\n2026-01-05,1\n')
+    assert Backtest(tv_breadth_csv=path)._load_tv_breadth_index().tolist() == [0.5, 0.01]
+    with pytest.raises(ValueError, match='tv_breadth_scale'):
+        Backtest(tv_breadth_csv=path, tv_breadth_scale='fraction')._load_tv_breadth_index()
+    path.write_text('Date,S&P500_Price,Breadth_Index_Raw\n2026-01-02,600,0.23\n')
+    assert Backtest(tv_breadth_csv=path)._load_tv_breadth_index().tolist() == [0.23]
