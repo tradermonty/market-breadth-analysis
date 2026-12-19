@@ -1,62 +1,7 @@
 # Backtest System Design Document
 
 ## 1. Overview
-A backtest system using market breadth indicators. Calculates the Breadth Index using data from all S&P500 stocks and generates trading signals for SSO.
-
-```mermaid
-graph TD
-    A[Command Line Arguments] --> B[Data Retrieval]
-    B --> C[Signal Generation]
-    C --> D[Trade Execution]
-    D --> E[Performance Evaluation]
-    E --> F[Report Output]
-
-    subgraph Data Retrieval
-    B1[S&P500 Stock Data] --> B2[Target Symbol Data]
-    B2 --> B3[Data Save/Load]
-    end
-
-    subgraph Signal Generation
-    C1[Breadth Index Calculation] --> C2[Bottom Detection]
-    C2 --> C3[Peak Detection]
-    C3 --> C4[Top Detection]
-    end
-
-    subgraph Trade Execution
-    D1[Entry Conditions] --> D2[Exit Conditions]
-    D2 --> D3[Trading Cost Calculation]
-    end
-
-    subgraph Performance Evaluation
-    E1[Return Calculation] --> E2[Risk Metrics]
-    E2 --> E3[Trade Statistics]
-    end
-
-    subgraph Report Output
-    F1[Performance Metrics] --> F2[Chart Generation]
-    F2 --> F3[Report Save]
-    end
-```
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant System as Backtest System
-    participant Data as Data Retrieval
-    participant Signal as Signal Generation
-    participant Trade as Trade Execution
-    participant Report as Report Output
-
-    User->>System: Input Command Line Arguments
-    System->>Data: Start Data Retrieval
-    Data->>System: Return Data
-    System->>Signal: Start Signal Generation
-    Signal->>System: Return Signals
-    System->>Trade: Start Trade Execution
-    Trade->>System: Return Trade Results
-    System->>Report: Start Report Generation
-    Report->>User: Display Results
-```
+`Backtest.run()` loads prices and breadth, aligns their dates, detects signals, simulates orders and computes performance. It never sends broker orders. Start at the repository root with the [locked CPython 3.11 environment](../docs/dependencies.md) and inspect `python backtest/backtest.py --help`. [The trader](../trade/design_market_breadth_trade.md) observes a snapshot near the close, so the intraday-low and next-open simulations below make different assumptions.
 
 ## 2. System Configuration
 
@@ -73,7 +18,7 @@ sequenceDiagram
 - `--initial_capital`: Initial investment amount (default: $50,000)
 - `--slippage`: Slippage (default: 0.05%)
 - `--commission`: Trading commission (default: 0.01%)
-- `--use_saved_data`: Whether to use saved data
+- `--use_saved_data`: Require local data and skip all FMP calls. See section 2.2 for required inputs.
 - `--debug`: Enable debug mode
   - Display basic information during data retrieval (number of tickers retrieved, data period)
   - Display basic information during signal detection (bottoms, peaks, and their detection dates)
@@ -87,7 +32,7 @@ sequenceDiagram
 - `--trailing_stop_pct`: Trailing stop percentage (default: 20%)
 - `--background_exit_threshold`: Exit threshold when background color changes (default: 0.5)
 - `--use_background_color_signals`: Whether to use signals based on background color changes
-- `--partial_exit`: Whether to sell only half of the holdings during exit
+- `--partial_exit`: Halve eligible signal exits only (section 2.4.2)
 - `--no_show_plot`: Whether not to display the plot
 
 #### TradingView Mode Parameters
@@ -106,27 +51,27 @@ sequenceDiagram
 - `--trough_level_short`: Short MA trough level (default: 0.20)
 
 #### Position Management
-- `--pyramiding / --no-pyramiding`: Allow multiple entries (pyramiding). Default: off (single position, 100% equity)
+- `--pyramiding / --no-pyramiding`: Allow multiple entries (pyramiding). Default: off (single position, see mode-specific sizing below)
 
 #### Two-Stage Exit Parameters
 - `--two_stage_exit`: Enable two-stage exit (50% profit-take at peak + trend-break exit for remainder)
 - `--stage2_exit_mode`: Stage 2 exit trigger mode: `trend_break` or `ma_cross` (default: `trend_break`)
 
 #### Volatility Stop Parameters
-- `--use_volatility_stop`: Use ATR-based volatility stop instead of fixed stop loss
-- `--vol_atr_period`: ATR calculation period (default: 14)
-- `--vol_atr_multiplier`: ATR multiplier for stop distance (default: 2.5)
-- `--vol_trailing_mode / --no-vol_trailing_mode`: Volatility stop trails the highest price (default: on)
+- `--use_volatility_stop`: Use the standard deviation of daily close-to-close percentage returns in normal TV mode.
+- `--vol_atr_period`: Return window in bars (default 14).
+- `--vol_atr_multiplier`: Multiplier for the standard deviation (default 2.5).
+- `--vol_trailing_mode / --no-vol_trailing_mode`: Use the highest prior close while held (default) or the weighted average entry cost as reference.
 
 #### Bullish Regime Suppression
-- `--bullish_regime_suppression`: Suppress peak exits when breadth is above threshold
+- `--bullish_regime_suppression`: Suppress peak exits when trend, moving averages and raw breadth all meet the bullish conditions below
 - `--bullish_breadth_threshold`: Breadth threshold for bullish regime (default: 0.55)
 
 #### Chart Mode
 - `--chart_mode`: Use chart-style peak/trough detection (`find_peaks` with `distance=50` for long MA, no level filters). Walk-forward: signal dates may differ from chart peak/trough positions.
 
 #### Weekly Trailing Stop Parameters
-- `--enable_weekly_trailing`: Enable weekly trailing stop exit (auto-disables tv_mode)
+- `--enable_weekly_trailing`: Enable weekly exits in normal TV, Chart or legacy mode. Incompatible with Pine compatibility mode.
 - `--weekly_trailing_type`: Weekly trailing type: `weekly_ema` or `weekly_nweek_low` (default: `weekly_ema`)
 - `--weekly_ema_period`: Weekly EMA period (default: 10)
 - `--weekly_nweek_low_period`: N-week low period (default: 4)
@@ -172,24 +117,25 @@ A warning is emitted if `--tv_breadth_csv` is not provided, since Pine-compatibl
 | `--enable_weekly_trailing` + `--tv_mode` | **Compatible** -- can be used together (tv_mode is not auto-disabled) |
 
 ### 2.2 Data Retrieval
-- Retrieve data for all S&P500 stocks (for Breadth Index calculation)
-- Retrieve data for the trading target symbol (default is SSO)
-- Data is retrieved and saved using functions from `../market_breadth.py`
-- Prioritize using saved data with the `--use_saved_data` option
+
+- For constituent-derived breadth, request two additional years of price history. In saved-data mode `data/sp500_all_stocks.csv` supplies both the ticker list and stock prices. This holds the universe fixed over the study and can introduce survivorship bias.
+- The target symbol normally uses `data/{SYMBOL}_ohlc_data.csv` in TV or weekly mode. A stock column or `data/{SYMBOL}_price_data.csv` can supply close-only input when available. Weekly trailing requires full OHLC. Missing or insufficient local inputs fail when no suitable local path remains.
+- Providing both `--tv_breadth_csv` and `--tv_price_csv` bypasses constituent acquisition. Use dates in ascending order and consistent units. Use a two-column `date,close` input for breadth. The public CSV is also supported through `Breadth_Index_Raw`. Use `--tv_breadth_scale fraction` for 0–1 or `percent` for 0–100. The `auto` default selects percent if the first nonzero value exceeds 1 and fraction otherwise. It rejects later out-of-range observations. An external price CSV uses its supplied `close` as `adjusted_close`. It must already be on the intended scale.
+- For vendor OHLC, the engine scales open, high and low by `adjusted_close / close`. It normalizes and intersects price and breadth dates, computes moving averages, then restricts trading to the requested dates.
 
 ### 2.3 Signal Generation
 
 #### 2.3.1 Breadth Index Calculation
-- Calculate moving averages for all S&P500 stocks (short-term and long-term)
-- Calculate the percentage of stocks above their moving averages
+
+Each eligible stock contributes one if its observed close exceeds its own 200-session SMA and zero otherwise. The denominator excludes missing prices and incomplete windows. The short and long averages smooth this fraction. See [signal timing and replay](../docs/signal_timing.md). Retrospective `Is_Peak` and `Is_Trough` in the public chart CSV may move when history grows. Never use them as a signal on their marked dates.
 
 #### 2.3.2 TV Mode Signal Detection (default: `--tv_mode` on)
 
-Uses pivot-based detection functions (`detect_pivot_high()` / `detect_pivot_low()`) equivalent to TradingView's `ta.pivothigh()` / `ta.pivotlow()`.
+Uses pivot-based detection functions (`detect_pivot_high()` / `detect_pivot_low()`) modeled after TradingView's `ta.pivothigh()` / `ta.pivotlow()`.
 
 **Entry signals (trough detection):**
-- **Long MA trough**: `detect_pivot_low(long_ma_series, pivot_len_long, prom_thresh_long)` with `value <= trough_level_long`
-- **Short MA trough**: `detect_pivot_low(short_ma_series, pivot_len_short, prom_thresh_short)` with `value <= trough_level_short` (can be disabled with `--disable_short_ma_entry`)
+- **Long MA trough**: `detect_pivot_low(long_ma_series, pivot_len_long, prom_thresh_long)` with `value < trough_level_long`
+- **Short MA trough**: `detect_pivot_low(short_ma_series, pivot_len_short, prom_thresh_short)` with the minimum **raw breadth** over up to 20 bars ending on the confirmation date ≤ `trough_level_short` (can be disabled with `--disable_short_ma_entry`)
 - Confirmation date = pivot date + `pivot_len` bars (the bar where the pivot can first be observed)
 
 **Exit signals (peak detection):**
@@ -203,32 +149,18 @@ Uses pivot-based detection functions (`detect_pivot_high()` / `detect_pivot_low(
 
 #### 2.3.3 Chart Mode Signal Detection (`--chart_mode`)
 
-Uses `scipy.signal.find_peaks()` with `distance=50` for long MA peak/trough detection without level filters. Designed to match visual chart peak/trough positions. Walk-forward caveat: signal dates may differ from chart positions because peaks are confirmed after the fact.
+Select `--no-tv_mode --chart_mode` together. The detector runs `find_peaks` on each growing prefix with prominence 0.015 and distance 50 for the long MA, without long-MA level filters. Short troughs use the short MA below 0.4 and prominence 0.02. The first detection date can differ from the retrospective chart date.
 
 #### 2.3.4 Legacy Mode Signal Detection (`--no-tv_mode`)
 
-Original non-TV signal detection logic:
-- Bottom detection
-  - Short-term moving average bottom detection
-    - Extract data where Breadth Index falls below the threshold
-    - Confirm that the minimum Market Breadth value over the past 20 days is below 0.3
-    - Detect bottoms from the extracted data using `find_peaks()`
-  - Long-term moving average (200MA) bottom detection
-    - Detect bottom values of the moving average line using `find_peaks()`
-- Peak detection
-  - After bottom detection, extract data where Breadth Index exceeds 0.6
-  - Detect peaks from the extracted data
-- Top detection
-  - After peak detection, extract data where Breadth Index falls below 0.5
-  - Detect tops from the extracted data
-- Hysteresis-based trend calculation via `calculate_trend_with_hysteresis()`
+The legacy detector also runs on growing prefixes. It examines short troughs on the short MA below `--threshold` with prominence 0.02, and long troughs and peaks with prominence 0.015. For troughs, the pivot and its 20 preceding bars must have minimum raw breadth ≤ 0.3 (short) or ≤ 0.5 (long). Long peaks must be ≥ 0.5. The short and long detectors start after their respective MA periods. Each new pivot is recorded on its first detection date.
 
 ### 2.4 Trade Execution
 
 #### 2.4.1 Entry Conditions
 - When short-term moving average trough is detected (can be disabled with `--disable_short_ma_entry`)
 - When long-term moving average trough is detected
-- When background color changes from bearish to bullish (optional, `--use_background_color_signals`)
+- When background color changes from bearish to bullish (optional `--use_background_color_signals` in legacy or Chart mode, subject to the long-MA threshold)
 - Entry reasons logged: `"short_ma_bottom"`, `"long_ma_bottom"`, `"background_color_change"`
 
 #### 2.4.2 Exit Conditions
@@ -237,7 +169,7 @@ Original non-TV signal detection logic:
 - When a peak is detected (exit reason: `"peak exit"`)
 - Stop loss (fixed percentage, default: 8%; exit reason: `"stop loss"`)
 - Trailing stop (optional, `--use_trailing_stop`; exit reason: `"stop loss"`)
-- Background color change exit (optional, `--use_background_color_signals`; exit reason: `"background color change"`)
+- Background color change exit in legacy or Chart mode (optional `--use_background_color_signals`, exit reason `"background color change"`)
 
 **Partial profit/signal exits** (`--partial_exit`):
 - Peak and background-color signal exits sell half the current quantity (rounded down); a one-share position closes fully.
@@ -245,31 +177,35 @@ Original non-TV signal detection logic:
 - Period-end liquidation always closes all remaining lots at the final close (`"backtest_end"`), including costs in final cash/equity. If a weekly exit is pending on the final bar, it keeps the `"weekly trailing"` reason.
 - Two-stage peak exits still sell half at stage one; stage two closes the entire remainder regardless of `--partial_exit`.
 - Weekly trailing exits remain full liquidations at the next bar's open when available.
-- These rules change exit quantity only; existing signal timing, stop thresholds, fill prices, CSV columns and reason strings remain in use. Stops after partial profit taking use the existing cost basis of the remaining FIFO lots.
+- Normal TV fixed stops after partial profit taking use the weighted cost of remaining FIFO lots.
 - Pine-compatible mode disables `--partial_exit` and the two-stage/trailing/volatility extensions; its fixed stops and final liquidation remain full exits.
 
-**Two-stage exit** (`--two_stage_exit`):
+**Two-stage exit in normal TV mode** (`--two_stage_exit`)
 1. **Stage 1**: On peak detection, sell 50% of position (exit reason: `"peak exit (stage 1)"`)
 2. **Stage 2**: Hold remaining 50% until trend-break or MA-cross signal (exit reason: `"trend break exit (stage 2)"`)
-   - `--stage2_exit_mode=trend_break` (default): exit when trend reverses
-   - `--stage2_exit_mode=ma_cross`: exit when short MA crosses below long MA
+   - `--stage2_exit_mode=trend_break` (default): exit when the long trend equals −1
+   - `--stage2_exit_mode=ma_cross`: exit when short MA is below long MA
 
-**Volatility stop** (`--use_volatility_stop`):
-- ATR-based dynamic stop loss: `stop_price = highest_price - ATR(vol_atr_period) * vol_atr_multiplier`
-- Default: ATR period = 14, multiplier = 2.5
-- `--vol_trailing_mode` (default on): stop price trails the highest price upward
-- `--no-vol_trailing_mode`: stop price set at entry and does not trail
+**Execution timing**
 
-**Bullish regime suppression** (`--bullish_regime_suppression`):
-- When breadth is above `--bullish_breadth_threshold` (default: 0.55), peak-based exits are suppressed
-- Prevents premature exits during strong bullish market regimes
+- Normal TV mode models signal fills at the confirmation close. Stops on positions carried into a bar use only previous information. A low earlier than a closing entry cannot trigger its stop. With adjusted low and open available, a low at or below the stop fills at the lesser of adjusted open and stop before costs. Otherwise only the close can trigger a close fill.
+- Pine compatibility queues discretionary orders for the next adjusted open and skips the entry-bar stop. A queued fill requires a usable opening price. Legacy and Chart stops use closing prices, with a fixed stop based on the latest entry or a percentage trail from the high close.
+- In normal TV mode a volatility stop takes precedence over a percentage trail, which takes precedence over the fixed stop. The fixed stop uses remaining weighted entry cost, including slippage and commission. The trail uses the high close known before the current bar.
+
+**Volatility stop** (`--use_volatility_stop`)
+
+The `vol_atr_*` names remain for compatibility. The calculation uses **sample standard deviation of simple returns**, with no true ranges or annualization. For bar `t`, use the last `vol_atr_period` adjusted close-to-close returns through `t−1`. The threshold is `reference × (1 − vol_atr_multiplier × std(returns))`. During warm-up use `reference × (1 − stop_loss_pct)`. With `--no-vol_trailing_mode`, the reference is weighted entry cost. Otherwise it is the prior high close. In both cases the distance changes as volatility changes, so the threshold may fall.
+
+**Bullish regime suppression** (`--bullish_regime_suppression`)
+
+Normal TV peak exits are suppressed only when the long trend equals +1, the short MA exceeds the long MA and breadth exceeds `--bullish_breadth_threshold` (default 0.55).
 
 **Weekly trailing stop** (`--enable_weekly_trailing`):
 - Aggregates daily OHLC data to weekly bars
 - `weekly_ema`: exit when weekly close falls below weekly EMA(`--weekly_ema_period`, default: 10)
-- `weekly_nweek_low`: exit when weekly close falls below the N-week low (`--weekly_nweek_low_period`, default: 4)
+- `weekly_nweek_low`: exit when weekly close falls below the minimum low of up to N **prior** weeks (`--weekly_nweek_low_period`, default: 4)
 - `--weekly_transition_weeks` (default: 3): number of weeks after entry before weekly trailing activates
-- Requires full OHLC price data (validated by `_validate_weekly_trailing_columns()`)
+- Requires full OHLC price data. Week boundaries use Friday-ending periods. A triggered exit takes priority at the next adjusted open. If there is no later bar, the final liquidation rule applies.
 
 #### 2.4.3 Position Management (FIFO)
 
@@ -291,7 +227,7 @@ Positions are managed using a FIFO (First-In-First-Out) model:
 
 **Pyramiding** (`--pyramiding`):
 - When enabled, allows multiple entries to accumulate position
-- When disabled (default, `--no-pyramiding`), a single position uses 100% of available equity
+- When disabled (default, `--no-pyramiding`), an open position blocks additional entries. Normal TV uses available cash for either trough, checking the short trough first. With pyramiding enabled a TV short trough uses half the remaining cash. Legacy and Chart short troughs always use half, and their long troughs use available cash.
 
 #### 2.4.4 Trading Cost Calculation
 - Slippage: 0.05% (default)
@@ -331,7 +267,7 @@ Positions are managed using a FIFO (First-In-First-Out) model:
   - Moving average lines (short-term and long-term)
   - Display of trading signals
   - Trend display using background color
-- Reports are saved in the `../reports` directory
+- From the repository root, the chart is `reports/backtest_results_{SYMBOL}.png`. The single-symbol CLI saves the [FIFO CSV](../docs/trade_logging_design.md) only when completed trades exist. Library callers use `save_trade_log()` explicitly.
 
 ## 3. Dependencies
 - `../market_breadth.py`: Provides basic functions such as data retrieval and Breadth Index calculation
@@ -344,10 +280,10 @@ Positions are managed using a FIFO (First-In-First-Out) model:
 ## 4. Multi-ETF Backtest Functionality
 
 ### 4.1 Overview
-Provides functionality to execute backtests on multiple ETFs simultaneously and compare their results.
+`run_multi_etf_backtest.py` iterates over a fixed symbol list and compares results. Its script entry point uses saved data for 2008-01-01 through 2026-02-26. Populate the caches first.
 
 ### 4.2 Main Features
-- Parallel execution of backtests for multiple ETFs
+- Sequential execution for multiple ETFs. The script exits nonzero if any symbol fails.
 - Output results in both Markdown table and CSV file formats
 - Error handling functionality (continues processing even if errors occur for some ETFs)
 - Implementation of wait time considering API request limits
@@ -379,7 +315,7 @@ ETFs are categorized as follows:
 ### 4.5 Output Files
 - `../reports/backtest_results_summary.md`: Detailed results report in Markdown format
 - `../reports/backtest_results_summary.csv`: Results data in CSV format
-- `../reports/backtest_result_sample.png`: Sample chart showing price action, breadth index, and trading signals
+- `../reports/backtest_results_{SYMBOL}.png` for each successful symbol. The sample below is a tracked illustration.
 
 ![Backtest Result Sample](../reports/backtest_results_sample.png)
 
@@ -406,13 +342,13 @@ ETFs are categorized as follows:
 - `peak_level`: Peak exit level threshold (default: 0.70)
 - `trough_level_long`: Long MA trough entry level (default: 0.40)
 - `trough_level_short`: Short MA trough level (default: 0.20)
-- `no_pyramiding`: Single position, 100% equity (default: True)
+- `no_pyramiding`: Single position (default: True)
 - `two_stage_exit`: Enable two-stage exit (default: False)
 - `stage2_exit_mode`: Stage 2 exit trigger: `trend_break` or `ma_cross` (default: `trend_break`)
 - `use_volatility_stop`: Use volatility-based stop instead of fixed (default: False)
 - `vol_atr_period`: Volatility calculation period (default: 14)
 - `vol_atr_multiplier`: Volatility stop multiplier (default: 2.5)
-- `vol_trailing_mode`: Volatility stop trails highest price (default: True)
+- `vol_trailing_mode`: Use the prior high close as volatility reference (default: True)
 - `bullish_regime_suppression`: Suppress peak exits in bullish regime (default: False)
 - `bullish_breadth_threshold`: Breadth threshold for bullish regime (default: 0.55)
 
@@ -428,4 +364,4 @@ ETFs are categorized as follows:
 | SPXL | 0.75 | 0.008 | (base default) |
 | TNA | 0.75 | 0.008 | (base default) |
 
-**Rationale:** Leveraged ETFs (3x: TQQQ, SOXL, SPXL, TNA; 2x: QLD) exhibit higher volatility and sharper trend moves. Higher `peak_level` delays exits to capture larger moves. Lower `prom_thresh_long` makes entry detection more sensitive. Higher `vol_atr_multiplier` widens the volatility stop to avoid premature stop-outs.
+These settings raise the minimum peak level and long-pivot prominence relative to the base defaults. The multiplier affects results only when volatility stops are enabled. The overrides do not establish out-of-sample improvement.

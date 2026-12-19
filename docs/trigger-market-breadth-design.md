@@ -5,11 +5,11 @@
 ### 1.1 目的
 
 LLM (Claude等) や外部スクリプトから Market Breadth の最新データをオンデマンドで取得するためのインターフェースを提供する。
-GitHub Actions で1日2回自動生成されるCSVデータの鮮度を判定し、古ければワークフローを再トリガーする。
+GitHub Pages の CSV の鮮度を判定し、古ければ実行履歴を確認した上でワークフローの再実行を要求する。
 
 ### 1.2 背景
 
-- GitHub Actions (`daily-market-breadth.yml`) が1日2回 (プレマーケット・ポストマーケット) に CSVデータを GitHub Pages へ自動デプロイしている
+- [日次ワークフロー](../.github/workflows/daily-market-breadth.yml) は月〜金の 23:00 UTC に 1 日 1 回実行を予定し、[公開判定](publication_gate.md)を通った結果を GitHub Pages へ配信する。
 - LLM がデータを利用する際、CSVが十分新しいかどうかを自動判定する仕組みが必要
 - 手動で GitHub UI にアクセスせずにワークフローをトリガーしたい
 
@@ -49,8 +49,8 @@ trigger_market_breadth.py
 ```
 1. データCSVとサマリーCSVをダウンロード
 2. HTML、スキーマ、全行の日付、最新行の値、未来日、サマリーとの一致を検証 → 不正なら "error"（トリガーしない）
-3. CSV の最新日付と、market_dates.resolve_market_date() の想定セッションを比較 → 達していれば "fresh"
-4. 古い場合、未完了の実行または60分以内に作成された実行があれば "pending"（トリガーしない）
+3. market_dates.resolve_market_date() で引け後 30 分の猶予を考慮して公開可否を判定する。取引所カレンダーを利用できない平日推定では 1 営業日の遅れを許容し警告する。
+4. 古い場合、直近 10 件のうち未完了の実行または60分以内に作成された実行があれば "pending"（トリガーしない）
 5. それ以外は "triggered" としてワークフローをトリガー
 6. Last-Modified は補助情報。max_age_hours を超えると "fresh" のメッセージに警告を付けるだけで、判定には使わない
 ```
@@ -104,8 +104,8 @@ GitHub Pages から CSV をダウンロード。
 
 ```
 python trigger_market_breadth.py                  # 自動判定: フェッチ or トリガー
-python trigger_market_breadth.py --trigger-only   # 強制トリガー (鮮度チェックなし)
-python trigger_market_breadth.py --fetch-only     # フェッチのみ (トリガーなし)
+python trigger_market_breadth.py --trigger-only   # 強制トリガー (鮮度・直近の実行状況チェックなし)
+python trigger_market_breadth.py --fetch-only     # 取得・内容検証のみ (鮮度判定・トリガーなし)
 python trigger_market_breadth.py --max-age 6      # Last-Modified の警告閾値を6時間に変更
 ```
 
@@ -121,12 +121,12 @@ python trigger_market_breadth.py --max-age 6      # Last-Modified の警告閾�
 
 | エラー | 対応 |
 |---|---|
-| `GITHUB_TOKEN` 未設定 | `EnvironmentError` を raise、status="error" を返す |
+| `GITHUB_TOKEN` 未設定 | 公開 CSV の取得だけなら不要。自動モードで古い場合は status="error"、強制実行時は CLI が終了コード 1 を返す |
 | GitHub Pages への接続失敗 | status="error"、メッセージにエラー詳細を含める |
 | CSV の形式やスキーマが不正 | status="error"、トリガーしない |
 | 実行状況の確認に失敗 | status="error"、トリガーしない |
 | Last-Modified ヘッダーなし | 鮮度は CSV の内容で判定し、警告は出さない |
-| ワークフロートリガー失敗 (非204応答) | `raise_for_status()` でHTTPエラーを伝播 |
+| ワークフロートリガーの HTTP エラー | 自動モードは status="error"、強制実行時は CLI が終了コード 1 を返す |
 
 ---
 
@@ -137,14 +137,11 @@ python trigger_market_breadth.py --max-age 6      # Last-Modified の警告閾�
 1. GitHub Settings → Developer settings → Fine-grained tokens → Generate new token
 2. Repository access: `tradermonty/market-breadth-analysis` のみ
 3. Permissions: **Actions: Read and write**
-4. トークンを `.env` に追加:
-   ```
-   GITHUB_TOKEN=github_pat_xxxx
-   ```
+4. `GITHUB_TOKEN` を環境変数または Git 管理外の `.env` に設定する。
 
 ### 4.2 依存パッケージ
 
-新規追加なし。`requests` と `python-dotenv` は `requirements.txt` に既存。
+[本体のロック環境](dependencies.md)を使用する。
 
 ---
 
@@ -164,9 +161,9 @@ if result["status"] == "fresh":
     from io import StringIO
     df = pd.read_csv(StringIO(csv_data))
 
-elif result["status"] == "triggered":
+elif result["status"] in {"triggered", "pending"}:
     print(result["message"])
-    # → "Workflow triggered. Data will be ready in ~5 minutes."
+    # 完了を確認してから鮮度を再判定する。
 
 elif result["status"] == "error":
     print(result["message"])
@@ -175,15 +172,20 @@ elif result["status"] == "error":
 ### 5.2 フェッチのみ (トリガー不要)
 
 ```python
-from trigger_market_breadth import fetch_csv
+from trigger_market_breadth import fetch_csv, validate_csv_content
 
 result = fetch_csv()
+check = validate_csv_content(result["csv_text"], result["summary_text"])
+if not check.is_valid:
+    raise ValueError(check.error)
 csv_data = result["csv_text"]
 ```
 
 ---
 
 ## 6. テスト手順
+
+API を使わずに確認するには [テスト環境](dependencies.md) で `SKIP_API_TESTS=true python -m pytest -q tests/test_feed_freshness.py` を実行する。以下はネットワークを利用する運用確認例。自動判定と強制トリガーは GitHub Actions と Pages 公開を起動し得る。
 
 | # | テスト項目 | コマンド | 期待結果 |
 |---|---|---|---|

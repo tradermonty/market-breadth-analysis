@@ -13,16 +13,14 @@ An always-uploaded diagnostic contains only `validation.json`; a failed build ca
 start the dependent deploy job, so the previous public site remains in place.
 The legacy research CLI is unchanged; use the publication runner for Pages.
 
-## Prerequisites and activation
+## Prerequisites and schedule
 
-This change depends on Issue #7 / PR #26 (coverage columns) and Issue #8 / PR #32
-(observed-date provenance and offline exchange calendar). On current main without
-those producers, the runner fails closed with PREREQUISITE before provider acquisition.
-Keep this PR **Draft** until both prerequisites have merged and their independent
-review findings have been resolved. Rebase and repeat the combined integration tests
-against the actual merged revisions before enabling publication. Unit tests passing
-on current main do not demonstrate production readiness. No workflow dispatch or
-live deployment is part of this implementation.
+The weekday schedule is 23:00 UTC. A manual dispatch can also start the workflow.
+The command uses the [locked core profile](dependencies.md), Git, a configured
+`FMP_API_KEY` and provider access. The producer checks for coverage calculation
+and [market date resolution](market_date_resolution.md) before acquisition.
+A local invocation builds the site files only. Pages deployment is a separate
+workflow job.
 
 ## Checks and settings
 
@@ -38,7 +36,7 @@ underlying constituent universe or prove live data quality beyond these contract
 
 Only the checked-out index and two allowlisted historical forecast pages are copied
 as static site assets. Their historical content is not treated as current analysis.
-The chart and CSV files must be generated within the new run directory. Secret values
+The chart and CSV files must be generated within the new run directory. The runner also writes and hashes `llms.txt`. The workflow can carry forward or separately refresh the optional explainer after validation. Secret values
 registered by the shared redactor and URL/header credentials are sanitized across
 captured stdout/stderr (including swallowed errors), timeout output and diagnostics.
 Raw provider logs are not stored in the report. Git hashes identify the checkout;
@@ -46,8 +44,9 @@ they are not external authenticity attestations.
 
 ## Local verification
 
-Run `FMP_API_KEY='' DOTENV_DISABLED=1 SKIP_API_TESTS=true python -m pytest tests/ -q`.
-`test_real_producer_contract_and_restored_paths` intentionally skips on main without
-PR #32 and must run with both prerequisite producer changes present. It exercises
-real calculation, CSV export and Plotly HTML generation with synthetic acquisition,
-stubbing only optional PNG rendering. All new tests prohibit provider network calls.
+From the repository root in a [test environment](dependencies.md), run
+`SKIP_API_TESTS=true python -m pytest -q tests/test_publication_gate.py tests/test_llms_txt.py`.
+The integration test `test_real_producer_contract_and_restored_paths` exercises
+the calculation, CSV export, Plotly HTML generation and schema documentation
+using synthetic inputs, fixed dates and a stubbed optional PNG renderer.
+It does not contact the provider or deploy a site.

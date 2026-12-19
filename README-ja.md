@@ -2,28 +2,11 @@
 
 [English version is here](README.md)
 
-S&P500銘柄のマーケットブレッドを分析・可視化するツールです。
-
-## 機能
-
-- S&P500全銘柄の価格データ取得
-- 200日・50日移動平均線に基づくブレッド指標の計算
-- ブレッド指標とS&P500の価格変動の可視化（2パネル/3パネルレイアウト）
-- ピーク検出によるトレンド転換点の特定
-- APIキー不要で履歴データの保存と再利用
-- マーケットブレッドシグナルに基づく取引戦略のバックテスト
-- 複数ETFのバックテスト機能
-- 1トレードあたり15項目の詳細トレードログ（エントリー/エグジット日時、価格、損益など）
-- トレードログCSVエクスポート機能
-- TradingView Pine Script互換バックテストモード
-- 2段階エグジット戦略（50%利確＋トレンドブレイク）
-- ボラティリティベース（ATR）ストップロス
-- 強気相場でのピークエグジット抑制機能
-- Plotlyベースのインタラクティブチャート
+S&P 500 のうち200日・50日移動平均を上回る銘柄の割合を追跡します。公開チャートの閲覧、ローカル分析、シグナル確定日に基づくバックテストができます。
 
 ## ライブデータ（GitHub Pages）
 
-最新の Market Breadth データは、平日の米国市場の引け後に自動更新され、GitHub Pages で公開されています:
+平日 23:00 UTC に生成処理を予定しています。[公開前の検証](docs/publication_gate.md)を通過したデータを公開します。鮮度は CSV の市場日付で確認してください。
 
 | リソース | URL |
 |---|---|
@@ -35,102 +18,111 @@ S&P500銘柄のマーケットブレッドを分析・可視化するツール�
 GitHub は[リポジトリに60日間活動がないと定期ワークフローを無効化します](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。
 日次ワークフローはデフォルトブランチを確認し、最後のコミットから30日以上経過した場合だけ空の keepalive コミットを push します。この専用ジョブだけに `contents: write` を付与し、分析処理の成否に関係なく実行します。生成データはコミットしません。ブランチルールで bot の push を許可する必要があります。すでに無効化されている場合は、リポジトリ管理者が `gh workflow enable daily-market-breadth.yml` で再有効化し、`gh workflow run daily-market-breadth.yml --ref main` でデータを更新してください。
 
-## 必要条件
+## 市場データがない状態での初回実行
 
-- CPython 3.11（対応環境と固定手順は[依存関係ガイド](docs/dependencies.md)を参照）
-- 必要なPythonパッケージ（requirements.txtに記載）
-- APIキー（オプション）:
-  - FMP APIキー（Financial Modeling Prep）
-    - 料金・ドキュメント: https://site.financialmodelingprep.com/developer/docs/
-    - 保存データを使用する場合は不要
-  - GitHub Token（ワークフロー更新トリガー用）
-    - Fine-grained PAT、Actions: Read and write 権限
-    - `trigger_market_breadth.py` 使用時のみ必要
+CPython 3.11 と uv 0.12.17 を使います。次の手順では POSIX シェルで標準環境を構築し、認証情報や市場データの取得が不要な合成データの分析を実行します。
 
-## インストール
-
-1. リポジトリのクローン:
 ```bash
-git clone [repository-url]
-cd market_breadth
-```
-
-2. 必要なパッケージのインストール:
-```bash
+git clone https://github.com/tradermonty/market-breadth-analysis.git
+cd market-breadth-analysis
 uv sync --locked
-source .venv/bin/activate
+. .venv/bin/activate
+python scripts/smoke_headless.py
+python market_breadth.py --help
+python backtest/backtest.py --help
+python trade/run_market_breadth_trade.py --help
+python trigger_market_breadth.py --help
 ```
 
-uv 0.12.17 を使用します。標準環境はヘッドレス分析・HTML・CSV用で、PNG・取引・テストは
-追加プロファイルです。対応Python/OS、固定・更新コマンド、Chrome/Qtの条件、ハッシュ付き
-pip互換ファイルは[依存関係ガイド](docs/dependencies.md)を参照してください。保存データの実行には
-既存キャッシュが必要です。`python scripts/smoke_headless.py` はAPI不要の合成データ例です。
+スモークテストでは通信を遮断し、一時キャッシュを作成して Plotly の HTML と2種類の CSV を確認後、一時ファイルを削除します。追加プロファイルの導入前に実行してください。標準環境はバックテストにも対応します。ブレッドの PNG 出力には `png` オプションと対応する Chrome が必要です。OS ごとの手順やハッシュ付き pip 互換ファイルは[依存関係ガイド](docs/dependencies.md)を参照してください。
 
+## 分析と保存データ
 
-3. 環境変数の設定（オプション）:
-`.env.sample`ファイルを`.env`にコピーして編集:
+リポジトリのルートで `python market_breadth.py --include_50ma` を実行すると、分析用データを取得してキャッシュします。必要なエンドポイントを利用できる [Financial Modeling Prep](https://site.financialmodelingprep.com/developer/docs/) の API キーが必要です。`FMP_API_KEY` は環境変数または `.env.sample` を参考にした非公開の `.env` に設定します。認証情報とデータを Git に登録しないでください。
+
+| 分析オプション | 動作 |
+|---|---|
+| `--start_date`, `--end_date` | YYYY-MM-DD 形式。既定の開始日は実行日の3,650日前、終了日は観測済みの直近の NYSE 取引終了日。終了日を指定する場合はその日に十分なデータが必要です。 |
+| `--data-arrival-grace-minutes` | 鮮度判定で当日分の到着を待つ猶予は引け後30分。[日付判定](docs/market_date_resolution.md)を参照してください。 |
+| `--short_ma`, `--include_50ma` | ブレッドの短期 EMA は既定で8本（5、8、10、20から選択）。後者で50日指標のパネルと列を追加。公開版は両方のブレッドと SPY を表示します。 |
+| `--min_coverage` | 0超1以下。既定値は0.9。対象の終了日に、有効な期間ごとに確認します。 |
+| `--use_saved_data`, `--no_export_csv`, `--debug` | 順に、キャッシュ限定、CSV 出力の省略、診断情報の表示です。 |
+
+### `data/` 配下のキャッシュ
+
+- `sp500_all_stocks.csv` は日付をインデックス、各銘柄の価格を列とします。FMP のティッカーはドットも含めそのまま扱います。保存データ実行ではヘッダーから銘柄集合を取得します。
+- `sp500_price_data.csv` は分析に使う S&P 500 の代理指標である SPY の価格です。バックテストでは `{SYMBOL}_ohlc_data.csv`（open, high, low, close, adjusted_close）または `{SYMBOL}_price_data.csv`（adjusted_close）も必要な場合があります。分析コマンド単独ではバックテスト用データがすべて揃いません。
+- 株価列の優先順は `adjClose`、`adjusted_close`、`close` です。更新時に過去の値も変わり得ます。同一の構成銘柄を全期間に使うと生存者バイアスが生じます。[CSV の利用](docs/csv_usage.md)と[研究データの来歴](docs/research_provenance.md)を参照してください。
+
+分析とバックテストでは、`--use_saved_data` 指定時に FMP API を呼びません。必須データが欠ける、読めない、必要な期間を満たさない場合は失敗します。期間は NYSE 取引日で判定し、任意のウォームアップ期間の不足は警告します。取得時の `{SYMBOL}_first_available.json` に初回データ日が記録されていれば上場前の期間を考慮できます。バックテストでは**指定開始日の2年前から**の構成銘柄の履歴を要求します。
+
+以下は対応するキャッシュがある場合の実行例です。クローン直後は `tests/test_critical_e2e.py` で同じ例を合成データで検証できます。
+
 ```bash
-cp .env.sample .env
-```
-```
-FMP_API_KEY=your_fmp_api_key        # FMPからの新規データ取得用
-GITHUB_TOKEN=your_github_pat_here   # ワークフロー更新トリガー用（オプション）
+python market_breadth.py --use_saved_data --start_date 2022-01-03 --end_date 2024-06-03 --include_50ma
+python backtest/backtest.py --symbol SPY --use_saved_data --no_show_plot --start_date 2022-01-03 --end_date 2024-06-03
 ```
 
-## 使用方法
+### 出力の読み方
 
-### マーケットブレッド分析
+分析結果は `reports/` に `market_breadth.html`、任意の `market_breadth.png`、`market_date_resolution.json` として出力します。CSV は `market_breadth_data.csv` と `market_breadth_summary.csv` に加え、拡張子の前に `_YYYYMMDD_ma{N}` を付けたファイルも生成します。ファイル名の日付は実行日です。市場日付は `Date` とサマリーの `Analysis Period End` で確認してください。
 
-基本的な使用方法（APIキー必要）:
-```bash
-python market_breadth.py
-```
+| データ列 | 意味 |
+|---|---|
+| `Date`, `S&P500_Price`, `Breadth_Index_Raw` | 取引日、S&P 500 の代理指標である SPY の価格、計算可能銘柄のうち200日単純移動平均を上回る割合。価格と SMA 全期間のデータが必要です。計算可能銘柄がゼロなら欠損値になります。 |
+| `Eligible_Count_200`, `Missing_Count_200`, `Above_Count_200`, `Coverage_200` | 計算可能数、計算不能数、SMA 超の銘柄数、計算可能数を想定銘柄数で割った比率。50日版では対応する `_50` 列と `Breadth_50_Index_Raw` を追加します。 |
+| `Breadth_Index_200MA`, `Breadth_Index_{N}MA`, `Breadth_200MA_Trend`, `Bearish_Signal` | ブレッドの長短 EMA、長期トレンド、その値が −1 かつ短期 EMA が長期 EMA を下回ったときのピンク背景です。 |
+| `Is_Peak`, `Is_Trough` とその派生列 | 将来のデータで変わり得る事後判定のマーカーです。転換日を当時の売買可能日として扱わないでください。 |
+| `TV_Peak_Confirmed`, `TV_Long_Trough_Confirmed`, `TV_Short_Trough_Confirmed` | 平滑化した200日ブレッドの転換が確定した日に真となります。設定やウォームアップがバックテストと異なる場合があります。[シグナルの確定時点](docs/signal_timing.md)を参照してください。 |
 
-保存データの使用:
-```bash
-python market_breadth.py --use_saved_data
-```
+サマリーは日付、取引日数、件数、平均値を `Metric,Value` 形式で記録します。公開中の列一覧は [llms.txt](https://tradermonty.github.io/market-breadth-analysis/llms.txt) にあります。
 
-追加オプション付き:
-```bash
-python market_breadth.py --start_date 2020-01-01 --short_ma 20 --use_saved_data
+## バックテストと執行条件
 
-# 50日MAブレッドを3つ目のパネルとして追加
-python market_breadth.py --use_saved_data --include_50ma
-```
+全オプションは `python backtest/backtest.py --help` で確認できます。以下は単一銘柄 CLI の既定値です。
 
-### バックテスト
+| オプション | 既定値と動作 |
+|---|---|
+| `--symbol`, `--start_date`, `--end_date` | SSO、終了日の10年前、実行日 |
+| `--initial_capital`, `--slippage`, `--commission` | 50000、片道0.0005、片道0.0001 |
+| `--ma_type`, `--short_ma`, `--long_ma` | ema（sma も可）、5、200。短期の既定値は公開チャートと異なります。 |
+| `--tv_mode`, `--pyramiding` | TV は有効、買い増しは無効。標準 TV のシグナルは確定日の終値で約定します。既存のストップは調整後安値で判定し、寄り付きがストップを下回れば寄り値を使います。 |
+| `--tv_pine_compat` | シグナルは翌営業日の寄り付きで執行。TV を有効にし、買い増しと拡張決済を無効化。スリッページ0、手数料0.0002、固定ストップ率は指定値を維持します。 |
+| `--tv_breadth_csv`, `--tv_price_csv` | 外部データを組み合わせる場合、ブレッドは date/close、価格は date/open/high/low/close で指定します。公開 CSV は `Breadth_Index_Raw` を読みます。0〜1 なら `--tv_breadth_scale fraction`、0〜100 なら `percent` を指定します。既定の `auto` は最初のゼロ以外の値が 1 を超えた場合に限り百分率として扱います。TV の終値を調整後終値として扱うため、価格の基準を揃えてください。 |
+| `--chart_mode` | `--no-tv_mode` と併用。逐次検出の結果は事後マーカーと異なる場合があります。 |
+| `--enable_weekly_trailing` | 既定は無効。TV 設定を維持し、OHLC が必須。Pine 互換モードと併用できません。翌営業日があれば、週次決済はその寄り付きで執行します。 |
+| `--stop_loss_pct`, `--use_trailing_stop`, `--trailing_stop_pct` | 既定は固定0.08。トレーリングを選択すると既定の幅は0.20です。 |
+| `--use_volatility_stop`, `--vol_atr_period`, `--vol_atr_multiplier` | TV の追加機能です。従来の引数名を維持し、終値間リターン14本の標本標準偏差に2.5を乗じます。真の値幅は計算に使いません。 |
+| `--two_stage_exit`, `--partial_exit`, `--bullish_regime_suppression` | ピークで一部利確後にトレンド転換で残りを決済、シグナルによる部分決済、強気時のピーク売り抑制を選択できます。ストップ、第2段階、最終清算では残りを全決済します。 |
+| `--no_show_plot`, `--debug` | Matplotlib Agg で画面表示せずに保存、または診断情報を表示します。 |
 
-単一銘柄のバックテスト:
-```bash
-# 基本的なバックテスト（トレードログ付き）
-python backtest/backtest.py --symbol SPY --use_saved_data
+ボラティリティストップの基準価格は調整後終値の最高値で、`--no-vol_trailing_mode` では取得単価です。ストップは基準価格 ×（1 − 倍率 × リターンの標準偏差）で計算し、履歴が足りない間は固定率を使います。日中の判定には前日終値までの情報を使います。照合方法は[取引比較ガイド](docs/trade_comparison.md)を参照してください。
 
-# パラメータ指定
-python backtest/backtest.py --symbol SSO --start_date 2020-01-01 --end_date 2023-12-31 --stop_loss_pct 0.08 --use_saved_data
+バックテストは `reports/backtest_results_{SYMBOL}.png` と、決済がある場合に `reports/trade_log_{SYMBOL}_{START}_{END}.csv` を出力します。1行は先入先出（FIFO）の照合1件です。部分決済により1ポジションが複数行に分かれる場合があります。
 
-# デバッグモード（詳細なトレードマッチング表示）
-python backtest/backtest.py --symbol QQQ --debug --use_saved_data
-```
+- `trade_id`, `entry_date`, `entry_price`, `entry_shares`, `entry_cost`, `entry_reason`
+- `exit_date`, `exit_price`, `exit_shares`, `exit_proceeds`, `exit_reason`
+- `holding_days`, `pnl_dollar`, `pnl_percent`, `cumulative_pnl`
 
-複数ETFのバックテスト（各銘柄のトレードログを自動生成）:
-```bash
-# プロジェクトルートから実行（reports/に出力するため）
-python backtest/run_multi_etf_backtest.py
+`python backtest/run_multi_etf_backtest.py` は固定の ETF 一覧と保存データを使用します（2008-01-01 〜 2026-02-26）。リポジトリのルートから実行すると `reports/backtest_results_summary.md` と `reports/backtest_results_summary.csv` を出力します。失敗した銘柄を飛ばして続行し、1件でも失敗すると終了コード1を返します。全銘柄失敗の場合は以前のサマリーを残します。
 
-# 注意: 必ずプロジェクトルートから実行してください
-# cd backtest で実行すると backtest/reports/ に出力されます
-```
+### 自動取引
+
+`trade/run_market_breadth_trade.py` には `trading` オプションと Alpaca の認証情報が必要です。既定はペーパー取引です。数量計算には口座の現金を使います。自動取引の `--initial_capital` は発注上限になりません。実取引には本番接続先と明示的な確認が必要です。`--testmode` は `--test_date` が必須で、発注を模擬しますが、Alpaca の参照とローカル状態の更新は行い得ます。自動取引の `--use_saved_data` は FMP の履歴取得だけを置き換え、**発注は無効になりません**。テスト用に作業ディレクトリを分けてください。
+
+引け前の時間帯（`--closing_time_minutes`、既定20分）に現在値で1回ストップを判定します。常時有効なブローカーの逆指値はありません。ブレッド分析が失敗するとシグナル取引は無効になりますが、ストップによる売却はあり得ます。ブローカー障害時は定期実行を停止し、未決注文と約定状況を確認します。[復旧手順](trade/recovery_runbook.md)に沿って同じ口座・銘柄で `--reconcile_only` を使用します。新規発注は行いませんが、ローカル状態の修復や、照合した注文のタイムアウト後の取消が起こり得ます。
+
+## フィードの運用
 
 ### データ取得 / ワークフロートリガー
 
-GitHub Pages から最新データを取得、またはデータが古い場合にワークフローをトリガー:
+以下のコマンドは GitHub にアクセスします。自動起動と強制起動には、対象リポジトリの Actions 読み書き権限を持つトークンを `GITHUB_TOKEN` に設定します。
 
 ```bash
 # 自動モード: CSV 内の市場日付が新しければフェッチ、古ければワークフロー起動
 python trigger_market_breadth.py
 
-# CSVデータのフェッチのみ（トリガーなし）
+# 両方の CSV を検証し、プレビューを表示（ワークフロー起動なし）
 python trigger_market_breadth.py --fetch-only
 
 # GitHub Actions ワークフローを強制トリガー
@@ -150,11 +142,11 @@ result = fetch_market_breadth(max_age_hours=12)
 if result["status"] == "fresh":
     csv_data = result["csv_text"]  # そのまま分析に使用
 elif result["status"] == "triggered":
-    print(result["message"])  # "Workflow triggered. Data will be ready in ~5 minutes."
+    print(result["message"])  # 再取得前にワークフローの状態を確認
 elif result["status"] == "pending":
     print(result["message"])  # データは古いが、最近の実行または未完了の実行がある
 elif result["status"] == "error":
-    print(result["message"])  # フィードの不正やリクエスト失敗。ワークフローは起動しない
+    print(result["message"])  # 再試行前にフィードとワークフローの状態を確認
 ```
 
 ### フィードの監視
@@ -168,146 +160,24 @@ python scripts/monitor_feed.py
 
 しきい値、通知の設定、GitHub 以外での実行、復旧手順は [docs/feed_monitoring.md](docs/feed_monitoring.md) を参照してください。
 
-### コマンドライン引数
+## 研究と開発
 
-#### マーケットブレッド分析
-- `--start_date`: 分析開始日（YYYY-MM-DD形式）
-  - デフォルト: 現在から10年前
-- `--short_ma`: 短期移動平均期間（10または20）
-- `--use_saved_data`: 厳格なオフラインモード。保存済みデータだけを使い、FMP API を呼び出しません。キャッシュが存在しない、読めない、期間が足りない場合は明確なエラーで停止します
-- `--include_50ma`: 50日MAブレッドパネルを追加（チャート3パネル化、CSVに追加列）
+[長期シナリオ](reports/downtrend_forecast.html)（2026-11-24）と[高値圏の研究](reports/downtrend_forecast_high_price.html)（2026-10-02）は静的なスナップショットです。日次公開ではそのままコピーします。更新には別途再生成してコミットする必要があります。
 
-#### バックテスト
-- `--start_date`: バックテスト開始日（YYYY-MM-DD）
-- `--end_date`: バックテスト終了日（YYYY-MM-DD）
-- `--symbol`: バックテスト対象銘柄（例: SPY, QQQ, SSO）
-- `--initial_capital`: 初期資金（デフォルト: 50000）
-- `--stop_loss_pct`: ストップロス率（デフォルト: 0.08）
-- `--use_trailing_stop`: トレーリングストップを使用
-- `--trailing_stop_pct`: トレーリングストップ率（デフォルト: 0.2）
-- `--ma_type`: 移動平均の種類: 'ema' または 'sma'（デフォルト: ema）
-- `--debug`: デバッグモード（詳細出力）
-- `--no_show_plot`: チャートを表示せずに保存のみ
-- `--tv_mode`: TradingView互換シグナル検出を有効化
-- `--tv_pine_compat`: Pine互換TVバックテストモード（厳密なデフォルト値）
-- `--tv_breadth_csv`: ブレッドCSVのパス（例: S5THエクスポート）
-- `--tv_price_csv`: TV出力の価格CSVのパス
-- `--two_stage_exit`: 2段階エグジット（50%利確＋トレンドブレイク）
-- `--use_volatility_stop`: ATRベースのボラティリティストップを使用
-- `--bullish_regime_suppression`: 強気相場でのピークエグジット抑制
+[取引ログ](docs/trade_logging_design.md)の FIFO による記録と CSV 出力は実装済みで、提案されたコンソール表示専用メソッドは未実装です。[RSP 設計書](docs/rsp-breadth-strategy-design.md)は独立した研究です。Git 管理対象外の `rsp_breadth_strategy/` のコード、データ、依存関係は管理者から別途入手してセットアップしてください。本体だけの導入では研究結果を再現できません。
 
-### データの保存と再利用
-
-このツールは履歴データの保存と再利用をサポートしています:
-
-- データは`data/`ディレクトリに保存:
-  - `sp500_price_data.csv`: S&P 500指数の価格データ
-  - `stock_data.csv`: S&P 500全銘柄の個別株価データ
-
-ワークフロー:
-1. 初回使用（APIキー必要）:
-   - `--use_saved_data`なしで実行し、データを取得・保存
-   - データは自動的に保存され、将来の使用に備える
-2. 以降の使用:
-   - `--use_saved_data`付きで実行し、保存済みデータを使用
-   - APIキー不要
-   - API呼び出しがないため、より高速に実行
-   - キャッシュが存在しない、読めない、期間が足りない場合は、0以外の終了コードで停止します。API へのフォールバックはありません
-   - 期間の判定は NYSE のセッション単位です。開始日や終了日が週末や休場日でも不足とは扱いません
-   - 指定した開始日より前のウォームアップ期間が足りない場合は、上場前の可能性があるため警告だけを出します
-   - 銘柄の最初のデータより前の開始日は、`--use_saved_data` なしの実行で最初の日付が記録された後にだけ受け付けます
-   - `python backtest/run_multi_etf_backtest.py` は失敗した銘柄を飛ばして続行し、終了コード 1 で終了します。全銘柄が失敗した場合は、以前のサマリーを残します
-
-注意: 保存データを最新の市場データで更新するには、`--use_saved_data`なしで実行（APIキー必要）。
-
-### データソース
-
-Financial Modeling Prep (FMP)
-- 米国株・世界株、ETF、ファンダメンタル等を提供
-- 無料 "demo" キーが利用可能（速度・機能制限あり）
-- 上位プランでより高いレートリミット・履歴期間を利用可能
-- S&P500ティッカーリストはFMP APIから取得
-- ドキュメント: https://site.financialmodelingprep.com/developer/docs/
-- 特殊ティッカーシンボルの処理
-  - ティッカー内のドット(.)はハイフン(-)に変換
-  - 例: BRK.B → BRK-B
-
-## 出力
-
-以下のファイルが`reports/`ディレクトリに生成されます:
-- `market_breadth_YYYYMMDD.png`: ブレッド指標とS&P500の価格変動を示すグラフ
-- `market_breadth_YYYYMMDD.csv`: ブレッド指標の数値データ
-- `backtest_results_{SYMBOL}.png`: 各銘柄のバックテストチャート
-- `trade_log_{SYMBOL}_{START}_{END}.csv`: 1トレードあたり15列の詳細トレードログ
-- `backtest_results_summary.md`: 詳細な結果レポート（Markdown形式）
-- `backtest_results_summary.csv`: 結果データ（CSV形式）
-
-### グラフの色分け
-
-グラフのピンク背景は以下の条件を示します:
-- 200日移動平均線のトレンドが下降中（breadth_ma_200_trend[i] == -1）
-- 短期移動平均線が200日移動平均線を下回っている（breadth_ma_short[i] < breadth_ma_200[i]）
-
-この色分けにより、市場の下降トレンドと弱気相場を視覚的に識別できます。
-
-### サンプル出力
-
-```
-market_breadth_20240315.png
-```
-![マーケットブレッドサンプル](reports/sample_output.png)
-
-上記のサンプルグラフでは:
-- 青線: S&P500の価格変動（対数スケール）
-- 赤線: ブレッド指標（200日移動平均線を上回る銘柄の割合）
-- ピンク背景: 市場の強さとトレンド方向を示す領域
-- 黒点: ピークポイント（市場転換点）
-
-## 開発環境セットアップ
-
-### Pre-Commit Hooks
-
-コード品質を維持するため、pre-commitフックを使用しています:
+標準環境でのスモークテスト後に、テスト用プロファイルを導入してオフライン回帰試験を実行できます。
 
 ```bash
-pip install pre-commit
-pre-commit install
+uv sync --locked --extra trading --group test
+SKIP_API_TESTS=true python -m pytest tests/ -q
 ```
 
-セットアップ後、コミット時に以下のチェックが自動実行されます:
-- **ruff**: リンティング・フォーマット（flake8/isort/black の代替）
-- **codespell**: スペルチェック
-- **bandit**: セキュリティスキャン（SAST）
-- **detect-secrets**: 認証情報漏洩防止
-- 末尾空白、EOF修正、YAMLバリデーション
+CLI、スキーマ、復旧の確認項目は[ドキュメント照合表](docs/documentation_checklist.md)にあります。CI では lint、書式、スペル、型、セキュリティ、依存関係の固定と[重要経路のカバレッジ](docs/critical_validation.md)も確認します。
 
-全フックを手動実行:
-```bash
-pre-commit run --all-files
-```
+![過去のチャート例](reports/sample_output.png)
 
-### CI パイプライン
-
-GitHub Actions CI がPRおよび `main` へのpush時に実行されます:
-- **lint**: ruff チェック + フォーマットチェック + codespell
-- **security**: bandit + pip-audit + detect-secrets
-- **test**: ユニットテスト（APIキー不要）
-
-## システム要件
-
-- macOS: TkAggバックエンド
-- Windows: Qt5Aggバックエンド
-- Linux: Aggバックエンド（非対話型）
-- バックテストには最低8GBのRAMを推奨
-- 高速なデータアクセスのためSSDストレージを推奨
-
-## 注意事項
-
-- APIキーは`.env`ファイルに保存し、GitHubにアップロードしないでください
-- 一部のFMPエンドポイントは有料プランが必要です
-- 商用利用時はFMPの利用規約を確認してください
-- バックテスト結果は教育目的のみです
-- 過去の実績は将来の結果を保証するものではありません
+バックテストは学習用のシミュレーションです。過去の実績は将来の成績を保証しません。
 
 ## ライセンス
 

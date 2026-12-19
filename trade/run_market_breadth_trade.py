@@ -1572,20 +1572,23 @@ def main():
     parser.add_argument('--short_ma', type=int, default=5, help='Short-term moving average period (default: 5)')
     parser.add_argument('--long_ma', type=int, default=200, help='Long-term moving average period (default: 200)')
     parser.add_argument(
-        '--initial_capital', type=float, default=50000, help='Initial investment amount (default: 50000 dollars)'
+        '--initial_capital',
+        type=float,
+        default=50000,
+        help='Stored for compatibility (default: 50000). Order sizing uses broker cash, with no cap from this option.',
     )
-    parser.add_argument('--slippage', type=float, default=0.0005, help='Slippage (default: 0.05%)')
-    parser.add_argument('--commission', type=float, default=0.0001, help='Transaction fee (default: 0.01%)')
+    parser.add_argument('--slippage', type=float, default=0.0005, help='Slippage (default: 0.05%%)')
+    parser.add_argument('--commission', type=float, default=0.0001, help='Transaction fee (default: 0.01%%)')
     parser.add_argument(
         '--use_saved_data',
         action='store_true',
-        help='Strict offline mode: use only cached CSV data, never call FMP API. '
-        'Fails with a clear error if cache is missing or insufficient.',
+        help='Use cached CSVs for FMP history. Alpaca API access is still required. '
+        'Cache failure disables signals, but stop checks remain active.',
     )
     parser.add_argument('--debug', action='store_true', help='Enable debug mode')
     parser.add_argument('--ma_type', type=str, default='ema', help='Moving average type (default: ema)')
     parser.add_argument('--symbol', type=str, default='SSO', help='Stock symbol (default: SSO)')
-    parser.add_argument('--stop_loss_pct', type=float, default=0.08, help='Stop loss percentage (default: 8%)')
+    parser.add_argument('--stop_loss_pct', type=float, default=0.08, help='Stop loss percentage (default: 8%%)')
     parser.add_argument('--disable_short_ma_entry', action='store_true', help='Disable short-term moving average entry')
     parser.add_argument(
         '--closing_time_minutes',
@@ -1593,7 +1596,7 @@ def main():
         default=20,
         help='Minutes before market close to execute trades (default: 20)',
     )
-    parser.add_argument('--testmode', action='store_true', help='Enable test mode (no actual trading)')
+    parser.add_argument('--testmode', action='store_true', help='Simulate orders. Still reads Alpaca and writes state.')
     parser.add_argument('--test_date', type=str, help='Test date in YYYY-MM-DD format (required for test mode)')
     # TV mode pivot detection parameters
     parser.add_argument('--pivot_len_long', type=int, default=20, help='Pivot window for long MA (default: 20)')
@@ -1620,7 +1623,7 @@ def main():
         dest='reconcile_only',
         action='store_true',
         default=False,
-        help='Run reconciliation only (no new submissions). Prints a JSON summary to stdout.',
+        help='Reconcile without new submissions. May cancel adopted orders after timeout. Prints JSON.',
     )
 
     args = parser.parse_args()
