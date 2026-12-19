@@ -28,9 +28,9 @@ reports_dir.mkdir(exist_ok=True)
 
 # Module-level functions for pivot detection (shared with trade/)
 try:
-    from backtest.pivot_detection import detect_pivot_high, detect_pivot_low
+    from backtest.pivot_detection import confirmed_pivots, detect_pivot_high, detect_pivot_low
 except ModuleNotFoundError:
-    from pivot_detection import detect_pivot_high, detect_pivot_low
+    from pivot_detection import confirmed_pivots, detect_pivot_high, detect_pivot_low
 
 # Performance metric functions
 try:
@@ -430,8 +430,10 @@ class Backtest:
             self.breadth_index.index = self.breadth_index.index.tz_localize(None)
         self.breadth_index.index = self.breadth_index.index.normalize()
 
-        # Ensure data period consistency
-        common_dates = self.price_data.index.intersection(self.breadth_index.index)
+        # Sort before smoothing. Price caches and fresh responses can be newest first.
+        if not self.price_data.index.is_unique or not self.breadth_index.index.is_unique:
+            raise ValueError('Expected one price and breadth row per session')
+        common_dates = self.price_data.index.intersection(self.breadth_index.index).sort_values()
         self.price_data = self.price_data.loc[common_dates]
         self.breadth_index = self.breadth_index.loc[common_dates]
         self.above_ma = self.above_ma.loc[common_dates]
@@ -534,12 +536,17 @@ class Backtest:
 
         return pd.DataFrame()
 
-    def _process_pending_weekly_exit(self, i, date, price, pending):
+    def _required_open(self, date):
+        """Reject a next-open fill if only the close or unscaled raw prices are available."""
+        value = self.price_data.at[date, 'adjusted_open'] if 'adjusted_open' in self.price_data else None
+        if pd.isna(value) or not np.isfinite(value) or value <= 0:
+            raise ValueError(f'Next-open execution requires a positive adjusted_open on {date:%Y-%m-%d}')
+        return value
+
+    def _process_pending_weekly_exit(self, date, pending):
         """Process a pending weekly trailing stop exit at bar open. Returns True if fired."""
         if pending and self.current_position > 0:
-            exit_price = (
-                self.price_data['adjusted_open'].iloc[i] if 'adjusted_open' in self.price_data.columns else price
-            )
+            exit_price = self._required_open(date)
             self._execute_exit(date, exit_price, reason='weekly trailing', force_full_exit=True)
             return True
         return False
@@ -581,7 +588,7 @@ class Backtest:
             price = self.price_data.loc[date, 'adjusted_close']
 
             # Process pending weekly trailing exit at bar open
-            weekly_exit_fired = self._process_pending_weekly_exit(i, date, price, _pending_weekly_exit)
+            weekly_exit_fired = self._process_pending_weekly_exit(date, _pending_weekly_exit)
             if weekly_exit_fired:
                 _pending_weekly_exit = False
 
@@ -757,18 +764,27 @@ class Backtest:
         else:
             self._execute_tv_same_bar(i, date, price)
 
+    def _tv_stop_fill(self, date, close, stop):
+        """Return a pre-cost fill on the adjusted scale, or None if the stop was not hit."""
+        if 'adjusted_open' in self.price_data and 'adjusted_low' in self.price_data:
+            bar_open = self.price_data.at[date, 'adjusted_open']
+            bar_low = self.price_data.at[date, 'adjusted_low']
+            if pd.notna(bar_open) and pd.notna(bar_low):
+                return min(bar_open, stop) if bar_low <= stop else None
+        # With incomplete OHLC only a close breach is observable.
+        return close if close <= stop else None
+
     def _execute_tv_pine_compat_bar(self, i, date, price):
-        """TV Pine-compatible next-bar execution model."""
+        """Next-open compatibility model, with no active stop on the entry bar."""
         skip_stop = False
+
+        # Discard a stale buy if Pine's no-pyramiding rule still blocks it at the open.
+        if self.no_pyramiding and self.current_position > 0 and self._pending_exit is None:
+            self._pending_entry = None
 
         # Phase 0: Fill pending orders from previous bar at this bar's open
         if self._pending_exit is not None or self._pending_entry is not None:
-            if 'adjusted_open' in self.price_data.columns:
-                fill_price = self.price_data.loc[date, 'adjusted_open']
-            elif 'open' in self.price_data.columns:
-                fill_price = self.price_data.loc[date, 'open']
-            else:
-                fill_price = price
+            fill_price = self._required_open(date)
 
             if self._pending_exit is not None and self.current_position > 0:
                 pend_reason = self._pending_exit[0]
@@ -800,25 +816,9 @@ class Backtest:
         stop_loss_fired = False
         if not skip_stop and self.current_position > 0 and self.entry_prices:
             avg_entry = self._calculate_avg_entry_price()
-            if self.highest_price is None or price > self.highest_price:
-                self.highest_price = price
             stop_loss_price = avg_entry * (1 - self.stop_loss_pct)
-
-            triggered = False
-            fill_at = price
-            if 'adjusted_low' in self.price_data.columns:
-                bar_low = self.price_data.loc[date, 'adjusted_low']
-                bar_open = self.price_data.loc[date, 'adjusted_open']
-                if pd.notna(bar_low) and pd.notna(bar_open):
-                    if bar_low <= stop_loss_price:
-                        fill_at = min(bar_open, stop_loss_price)
-                        triggered = True
-                elif price <= stop_loss_price:
-                    triggered = True
-            elif price <= stop_loss_price:
-                triggered = True
-
-            if triggered:
+            fill_at = self._tv_stop_fill(date, price, stop_loss_price)
+            if fill_at is not None:
                 if self.debug:
                     print(
                         f'\n[COMPAT] Stop loss at {date.strftime("%Y-%m-%d")}, '
@@ -876,34 +876,21 @@ class Backtest:
         stop_loss_fired = False
         exit_fired = False
 
-        # Phase 1: Stop loss
+        # Phase 1: Only a stop known before this bar can be tested against its low.
+        # Update the high-water mark after all closing trades, including scale-ins.
         if self.current_position > 0 and self.entry_prices:
             avg_entry = self._calculate_avg_entry_price()
-            if self.highest_price is None or price > self.highest_price:
-                self.highest_price = price
+            prior_high = self.highest_price if self.highest_price is not None else avg_entry
             if self.use_volatility_stop:
-                reference = self.highest_price if self.vol_trailing_mode else avg_entry
-                stop_loss_price = self._compute_volatility_stop(i, reference)
-            elif self.use_trailing_stop and self.highest_price is not None:
-                stop_loss_price = self.highest_price * (1 - self.trailing_stop_pct)
+                reference = prior_high if self.vol_trailing_mode else avg_entry
+                stop_loss_price = self._compute_volatility_stop(i - 1, reference)
+            elif self.use_trailing_stop:
+                stop_loss_price = prior_high * (1 - self.trailing_stop_pct)
             else:
                 stop_loss_price = avg_entry * (1 - self.stop_loss_pct)
 
-            triggered = False
-            fill_at = price
-            if 'adjusted_low' in self.price_data.columns:
-                bar_low = self.price_data.loc[date, 'adjusted_low']
-                bar_open = self.price_data.loc[date, 'adjusted_open']
-                if pd.notna(bar_low) and pd.notna(bar_open):
-                    if bar_low <= stop_loss_price:
-                        fill_at = min(bar_open, stop_loss_price)
-                        triggered = True
-                elif price <= stop_loss_price:
-                    triggered = True
-            elif price <= stop_loss_price:
-                triggered = True
-
-            if triggered:
+            fill_at = self._tv_stop_fill(date, price, stop_loss_price)
+            if fill_at is not None:
                 print('\n[TV] Stop loss triggered:')
                 print(f'Date: {date.strftime("%Y-%m-%d")}')
                 print(f'Avg entry price: ${avg_entry:.2f}')
@@ -957,7 +944,6 @@ class Backtest:
                         shares = self._calculate_shares(entry_amount, price)
                         if shares > 0:
                             if self._execute_entry(date, price, shares, reason='short_ma_bottom'):
-                                self.highest_price = price
                                 entered = True
                                 print(
                                     f'\n[TV] Entry at short MA trough '
@@ -972,7 +958,6 @@ class Backtest:
                         shares = self._calculate_shares(entry_amount, price)
                         if shares > 0:
                             if self._execute_entry(date, price, shares, reason='long_ma_bottom'):
-                                self.highest_price = price
                                 print(
                                     f'\n[TV] Entry at long MA trough '
                                     f'(pivot {pivot_date.strftime("%Y-%m-%d")}, val={pivot_val:.4f}):'
@@ -1064,7 +1049,6 @@ class Backtest:
                     shares = self._calculate_shares(entry_amount, price)
                     if shares > 0:
                         if self._execute_entry(date, price, shares, reason='short_ma_bottom'):
-                            self.highest_price = price
                             print(f'\nEntry at {self.short_ma}{self.ma_type.upper()} bottom (buy more):')
                             print(f'Date: {date.strftime("%Y-%m-%d")}')
                             print(f'Price: ${price:.2f}')
@@ -1083,7 +1067,6 @@ class Backtest:
                     shares = self._calculate_shares(entry_amount, price)
                     if shares > 0:
                         if self._execute_entry(date, price, shares, reason='long_ma_bottom'):
-                            self.highest_price = price
                             print(f'\nEntry at {self.long_ma}{self.ma_type.upper()} bottom (buy more):')
                             print(f'Date: {date.strftime("%Y-%m-%d")}')
                             print(f'Price: ${price:.2f}')
@@ -1111,7 +1094,6 @@ class Backtest:
                         shares = self._calculate_shares(entry_amount, price)
                         if shares > 0:
                             if self._execute_entry(date, price, shares, reason='background_color_change'):
-                                self.highest_price = price
                                 print('\nEntry at background color change (pink to white):')
                                 print(f'Date: {date.strftime("%Y-%m-%d")}')
                                 print(f'Price: ${price:.2f}')
@@ -1125,8 +1107,8 @@ class Backtest:
                 self.highest_price = price
 
     def _calculate_shares(self, amount, price):
-        """Calculate the number of shares that can be purchased (including commission)"""
-        return int(amount / (price * (1 + self.slippage + self.commission)))
+        """Size against the slipped price plus commission, as charged by _execute_entry."""
+        return int(amount / (price * (1 + self.slippage) * (1 + self.commission)))
 
     def _process_exit_fifo(self, exit_date, exit_price, total_shares_to_sell, total_proceeds, exit_reason):
         """Process exit using FIFO logic and record completed trades (Phase 1)"""
@@ -1545,34 +1527,18 @@ class Backtest:
 
     def _precompute_tv_signals(self):
         """Pre-compute TradingView-style pivot signals before trade execution."""
-        # Peak signals on long MA (exit signals)
-        raw_peaks = self._detect_pivot_high(
-            self.long_ma_line, self.pivot_len_long, self.prom_thresh_long, self.peak_level
+        self._tv_peak_signals, self._tv_long_trough_signals, self._tv_short_trough_signals = confirmed_pivots(
+            self.breadth_index,
+            self.long_ma_line,
+            self.short_ma_line,
+            pivot_len_long=self.pivot_len_long,
+            pivot_len_short=self.pivot_len_short,
+            prom_thresh_long=self.prom_thresh_long,
+            prom_thresh_short=self.prom_thresh_short,
+            peak_level=self.peak_level,
+            trough_level_long=self.trough_level_long,
+            trough_level_short=self.trough_level_short,
         )
-        self._tv_peak_signals = {}
-        for confirm_date, pivot_date, val in raw_peaks:
-            if confirm_date not in self._tv_peak_signals:
-                self._tv_peak_signals[confirm_date] = (pivot_date, val)
-
-        # Long MA trough signals (entry signals)
-        raw_long_troughs = self._detect_pivot_low(self.long_ma_line, self.pivot_len_long, self.prom_thresh_long)
-        self._tv_long_trough_signals = {}
-        for confirm_date, pivot_date, val in raw_long_troughs:
-            if val < self.trough_level_long:
-                if confirm_date not in self._tv_long_trough_signals:
-                    self._tv_long_trough_signals[confirm_date] = (pivot_date, val)
-
-        # Short MA trough signals (entry signals)
-        raw_short_troughs = self._detect_pivot_low(self.short_ma_line, self.pivot_len_short, self.prom_thresh_short)
-        self._tv_short_trough_signals = {}
-        for confirm_date, pivot_date, val in raw_short_troughs:
-            # Check recent 20-bar minimum of raw breadth <= trough_level_short
-            confirm_loc = self.breadth_index.index.get_loc(confirm_date)
-            start_loc = max(0, confirm_loc - 19)
-            recent_min = self.breadth_index.iloc[start_loc : confirm_loc + 1].min()
-            if recent_min <= self.trough_level_short:
-                if confirm_date not in self._tv_short_trough_signals:
-                    self._tv_short_trough_signals[confirm_date] = (pivot_date, val)
 
         if self.debug:
             print('\nTV signal pre-computation:')
@@ -1581,10 +1547,7 @@ class Backtest:
             print(f'  Short MA trough signals: {len(self._tv_short_trough_signals)}')
 
     def _calculate_avg_entry_price(self):
-        """Calculate weighted average entry price across open positions.
-
-        Equivalent to TradingView strategy.position_avg_price.
-        """
+        """Weighted remaining FIFO cost per share, including slippage and entry commission."""
         if not self.open_positions:
             return 0.0
         total_cost = sum(p['entry_cost'] for p in self.open_positions)
@@ -1654,11 +1617,13 @@ class Backtest:
         return trend_up and ma_above and breadth_high
 
     def _compute_volatility_stop(self, i, reference_price):
-        """Compute dynamic stop price based on close-to-close volatility."""
-        if i < self.vol_atr_period:
+        """Use close-to-close returns through index i (the last completed bar)."""
+        if self.vol_atr_period < 2 or i < self.vol_atr_period:
             return reference_price * (1 - self.stop_loss_pct)
         prices = self.price_data['adjusted_close'].iloc[max(0, i - self.vol_atr_period) : i + 1]
-        daily_returns = prices.pct_change().dropna()
+        daily_returns = prices.pct_change(fill_method=None).dropna()
+        if len(daily_returns) < self.vol_atr_period:
+            return reference_price * (1 - self.stop_loss_pct)
         volatility = daily_returns.std()
         stop_distance = volatility * self.vol_atr_multiplier * reference_price
         return reference_price - stop_distance

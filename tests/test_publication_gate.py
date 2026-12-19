@@ -35,6 +35,7 @@ def fixture_outputs(path):
                 f'Coverage_{period}': '1',
             }
         )
+    row.update(dict.fromkeys(['TV_Peak_Confirmed', 'TV_Long_Trough_Confirmed', 'TV_Short_Trough_Confirmed'], 'False'))
     write_rows(path, [row])
     summary = dict.fromkeys(pub.SUMMARY_KEYS, '0')
     summary.update({'Analysis Period Start': DAY, 'Analysis Period End': DAY, 'Total Trading Days': '1'})
@@ -93,6 +94,7 @@ def test_valid_without_png(tmp_path):
         ('Breadth_Index_8MA', 'nan'),
         ('Breadth_200MA_Trend', '2'),
         ('Is_Peak', 'yes'),
+        ('TV_Long_Trough_Confirmed', 'pending'),
         ('Coverage_50', '.8'),
         ('Missing_Count_200', '-1'),
         ('Above_Count_200', '11'),
